@@ -47,7 +47,7 @@ def normalize_audio_for_stt(audio_bytes: bytes, filename: str) -> tuple[bytes, s
         out_path = Path(tmpdir) / "normalized.wav"
         in_path.write_bytes(audio_bytes)
         proc = subprocess.run(
-            [ffmpeg_bin, "-y", "-i", str(in_path), "-ar", "16000", "-ac", "1", str(out_path)],
+            [ffmpeg_bin, "-y", "-i", str(in_path), "-af", "adelay=150:all=1,apad=pad_dur=0.25,highpass=f=80", "-ar", "16000", "-ac", "1", str(out_path)],
             capture_output=True,
             timeout=20,
         )

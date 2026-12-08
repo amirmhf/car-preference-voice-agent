@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from typing import Any, Optional, Type, TypeVar
@@ -14,6 +15,12 @@ from pydantic import BaseModel
 from app.config import get_settings
 
 T = TypeVar("T", bound=BaseModel)
+
+# پرامپت زمینه‌ای بی‌طرف برای Whisper (بدون ذکر هیچ برند خودرویی برای جلوگیری از توهم در کیس‌های نویزی)
+NEUTRAL_WHISPER_CONTEXT = (
+    "Phone call about car preference. "
+    "نظرسنجی تلفنی خودرو به زبان فارسی. سلام، وقت بخیر، متوجه نشدی، ببخشید، مدل، برند، بودجه، میلیون، میلیارد، دلار."
+)
 
 
 def _strip_json_fences(raw: str) -> str:
@@ -36,14 +43,20 @@ def _detect_audio_ext(data: bytes) -> str:
     return "pcm"
 
 
-class AIGateway:
-    """
-    لایه متمرکز AI Gateway (الهام از جلسه ۱۰ و ۶):
-    - مدیریت کلید و آدرس‌های GapGPT (بدون نیاز به VPN)
-    - Retry و Fallback خودکار بین google-genai و مسیر سازگار با OpenAI
-    - ثبت دقیق latency، مدل استفاده‌شده و تعداد توکن‌ها
-    """
+def _mime_from_filename(filename: str) -> str:
+    lower = filename.lower()
+    if lower.endswith(".wav"):
+        return "audio/wav"
+    if lower.endswith(".mp3"):
+        return "audio/mp3"
+    if lower.endswith(".ogg"):
+        return "audio/ogg"
+    if lower.endswith(".webm"):
+        return "audio/webm"
+    return "audio/wav"
 
+
+class AIGateway:
     def __init__(self) -> None:
         self.settings = get_settings()
 
@@ -72,10 +85,6 @@ class AIGateway:
         schema_cls: Type[T],
         temperature: float = 0.1,
     ) -> tuple[T, dict[str, Any]]:
-        """
-        تولید خروجی JSON ساختاریافته و اعتبارسنجی قطعی با Pydantic.
-        ترتیب ثابت بخش system برای پشتیبانی بهتر از Prompt Caching حفظ می‌شود.
-        """
         errors: list[str] = []
         models_to_try = [self.settings.llm_model]
         if self.settings.llm_fallback_model and self.settings.llm_fallback_model != self.settings.llm_model:
@@ -85,7 +94,6 @@ class AIGateway:
             dict.fromkeys([self.settings.gapgpt_gemini_base_url, "https://api.gapgpt.ir/"])
         )
 
-        # مسیر اول: SDK رسمی Google Gemini روی GapGPT
         for model_name in models_to_try:
             for base_url in gemini_bases:
                 t0 = time.perf_counter()
@@ -118,7 +126,6 @@ class AIGateway:
                 except Exception as exc:
                     errors.append(f"google-genai({model_name}@{base_url}): {exc}")
 
-        # مسیر Fallback: OpenAI-compatible روی GapGPT (/v1/chat/completions)
         oclient = self._openai_client()
         for model_name in models_to_try:
             t0 = time.perf_counter()
@@ -156,22 +163,54 @@ class AIGateway:
         audio_bytes: bytes,
         filename: str = "caller.wav",
     ) -> tuple[str, dict[str, Any]]:
-        """
-        تبدیل صوت تماس‌گیرنده به متن خام (STT) با GapGPT Whisper و Fallback خودکار.
-        عمداً نام برندهای خودرو به prompt مدل Whisper داده نمی‌شود تا در موارد نویزی برند جعل نشود.
-        """
+        stt_mode = os.getenv("STT_MODE", "whisper").strip().lower()
+        errors: list[str] = []
+
+        if stt_mode == "gemini":
+            t0 = time.perf_counter()
+            try:
+                stt_gemini_model = os.getenv("STT_GEMINI_MODEL", "gemini-2.5-flash").strip()
+                client = self._gemini_client(self.settings.gapgpt_gemini_base_url)
+                resp = client.models.generate_content(
+                    model=stt_gemini_model,
+                    contents=[
+                        genai_types.Part.from_bytes(
+                            data=audio_bytes,
+                            mime_type=_mime_from_filename(filename),
+                        ),
+                        (
+                            "Transcribe this phone audio verbatim in the exact language(s) spoken (Persian or English). "
+                            "Do NOT guess, autocomplete, or invent unclear words or car brands; "
+                            "if a word is unintelligible/noisy, transcribe only what is heard or write [unclear]. "
+                            "Return ONLY the raw transcript text with no explanation."
+                        ),
+                    ],
+                    config=genai_types.GenerateContentConfig(temperature=0.0),
+                )
+                text = (resp.text or "").strip()
+                if text:
+                    latency_ms = int((time.perf_counter() - t0) * 1000)
+                    return text, {
+                        "provider": f"gemini-audio-stt@{self.settings.gapgpt_gemini_base_url}",
+                        "model": stt_gemini_model,
+                        "latency_ms": latency_ms,
+                        "fallback_used": False,
+                    }
+            except Exception as exc:
+                errors.append(f"gemini-stt: {exc}")
+
         oclient = self._openai_client()
         models = [self.settings.stt_model]
         if self.settings.stt_fallback_model and self.settings.stt_fallback_model != self.settings.stt_model:
             models.append(self.settings.stt_fallback_model)
 
-        errors: list[str] = []
         for idx, model_name in enumerate(models):
             t0 = time.perf_counter()
             try:
                 resp = oclient.audio.transcriptions.create(
                     model=model_name,
                     file=(filename, audio_bytes),
+                    prompt=NEUTRAL_WHISPER_CONTEXT,
                 )
                 text = (getattr(resp, "text", "") or "").strip()
                 latency_ms = int((time.perf_counter() - t0) * 1000)
@@ -179,7 +218,7 @@ class AIGateway:
                     "provider": f"whisper@{self.settings.gapgpt_openai_base_url}",
                     "model": model_name,
                     "latency_ms": latency_ms,
-                    "fallback_used": idx > 0,
+                    "fallback_used": idx > 0 or stt_mode == "gemini",
                 }
                 return text, telemetry
             except Exception as exc:
@@ -192,11 +231,6 @@ class AIGateway:
         text: str,
         voice_style_prefix: str = "",
     ) -> tuple[bytes, str, dict[str, Any]]:
-        """
-        تبدیل متن پاسخ ایجنت به صوت (TTS) از مسیر /v1/audio/speech:
-        ۱) مدل اصلی: gemini-3.8-flash-tts (voice=Kore)
-        ۲) Fallback: gpt-4o-mini-tts (voice=alloy)
-        """
         oclient = self._openai_client()
         attempts = [
             (self.settings.tts_model, self.settings.tts_voice, False),

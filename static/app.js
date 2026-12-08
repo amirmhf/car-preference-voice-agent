@@ -185,8 +185,12 @@ function renderActiveCall(trace) {
   if (!isActive && trace.gate) {
     box.innerHTML += `
       <div class="mini-item mt">
-        <strong>پایان تماس — Gate: ${esc(trace.gate.action)}</strong><br/>
-        ${trace.db_row_written ? `ردیف در SQLite ثبت شد: <code>${esc(JSON.stringify(trace.verified_readback))}</code>` : `ثبت نشد: ${esc(trace.no_write_reason)}`}
+        <strong>پایان تماس — Gate: ${esc(trace.gate.action)}</strong>
+        ${
+          trace.db_row_written
+            ? `<div class="small mt">ردیف در SQLite ثبت شد:</div><pre class="code-box">${esc(JSON.stringify(trace.verified_readback, null, 2))}</pre>`
+            : `<div class="small mt">ثبت نشد: ${esc(trace.no_write_reason)}</div>`
+        }
       </div>`;
   }
   box.scrollTop = box.scrollHeight;
@@ -233,12 +237,19 @@ function inspectTraceObj(t) {
     .map((x) => `<li><strong>${esc(x.speaker)}</strong>: ${esc(x.text)}</li>`)
     .join("");
 
+  const resumeBtn = t.status === "active"
+    ? `<button class="btn btn-primary btn-sm" onclick="resumeActiveCall('${esc(t.call_id)}')">ادامه این تماس در کنسول زنده</button>`
+    : "";
+
   box.innerHTML = `
-    <div class="mini-item">
-      <strong>Call ID:</strong> <span dir="ltr">${esc(t.call_id)}</span> |
-      <strong>Number:</strong> <span dir="ltr">${esc(t.number)}</span> |
-      <strong>Prompt:</strong> ${esc(t.prompt_version)} |
-      <strong>Source:</strong> ${esc(t.trigger_source)}
+    <div class="mini-item" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+      <div>
+        <strong>Call ID:</strong> <span dir="ltr">${esc(t.call_id)}</span> |
+        <strong>Number:</strong> <span dir="ltr">${esc(t.number)}</span> |
+        <strong>Prompt:</strong> ${esc(t.prompt_version)} |
+        <strong>Source:</strong> ${esc(t.trigger_source)}
+      </div>
+      ${resumeBtn}
     </div>
     <h4 class="mt">رونوشت کامل مکالمه</h4>
     <ul>${turnsHtml || "<li class='muted'>مکالمه‌ای انجام نشده (Pre-call blocked)</li>"}</ul>
@@ -435,7 +446,13 @@ document.getElementById("btn-record-mic").addEventListener("click", async () => 
     return;
   }
   try {
-    activeStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    activeStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
     recordedChunks = [];
     const mime = MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "";
     mediaRecorder = mime ? new MediaRecorder(activeStream, { mimeType: mime }) : new MediaRecorder(activeStream);
@@ -584,3 +601,10 @@ document.getElementById("feedback-form").addEventListener("submit", async (e) =>
 
 loadHealth();
 refreshDashboard();
+
+window.resumeActiveCall = function (callId) {
+  const t = (dashboardState.call_traces || []).find((x) => x.call_id === callId);
+  if (!t) return;
+  renderActiveCall(t);
+  document.querySelector('[data-tab="tab-voice"]').click();
+};

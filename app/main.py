@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from contextlib import asynccontextmanager
 from typing import Any, Optional
 
@@ -61,6 +62,12 @@ def serve_dashboard() -> FileResponse:
 @app.get("/api/health")
 def health_check() -> dict[str, Any]:
     s = get_settings()
+    stt_mode = os.getenv("STT_MODE", "whisper").strip().lower()
+    active_stt = (
+        os.getenv("STT_GEMINI_MODEL", "gemini-2.5-flash").strip()
+        if stt_mode == "gemini"
+        else s.stt_model
+    )
     return {
         "status": "ok",
         "timezone": s.timezone,
@@ -68,7 +75,9 @@ def health_check() -> dict[str, Any]:
         "models": {
             "llm": s.llm_model,
             "llm_fallback": s.llm_fallback_model,
-            "stt": s.stt_model,
+            "stt": active_stt,
+            "stt_mode": stt_mode,
+            "stt_fallback": s.stt_model,
             "tts": s.tts_model,
             "tts_fallback": s.tts_fallback_model,
         },

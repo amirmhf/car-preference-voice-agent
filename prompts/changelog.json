@@ -14,5 +14,13 @@
     "fixed": [],
     "broke": [],
     "eval_results": {}
+  },
+  {
+    "version": "v1.2",
+    "created_at": "2026-12-08T22:40:00+03:30",
+    "notes": "Enforce explicit polite Persian closing/goodbye whenever end_call=true so callers clearly know the call ended.",
+    "fixed": [],
+    "broke": [],
+    "eval_results": {}
   }
 ]
