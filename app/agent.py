@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import random
 import uuid
 from typing import Any, Optional
+
+from pydantic import BaseModel
 
 from app import db
 from app.config import get_settings
 from app.context_builder import build_extraction_context, build_turn_context
 from app.gateway import get_gateway
-from app.prompt_manager import get_latest_prompt_version
+from app.prompt_manager import get_latest_prompt_version, load_prompt
 from app.safety_gate import (
     check_pre_call_gate,
     detect_opt_out_in_text,
@@ -17,10 +20,50 @@ from app.safety_gate import (
 from app.schemas import ExtractedIntent, TurnDecision
 from app.speech import synthesize_agent_reply, transcribe_caller_audio
 
-OPENING_GREETING_EN_FA = (
-    "سلام! وقت بخیر. برای نظرسنجی ترجیح خودرو تماس می‌گیرم؛ چه نوع خودرویی و با چه برندی مد نظرتون هست؟ "
-    "Hello! What kind of car do you prefer?"
-)
+FALLBACK_GREETINGS_FA = [
+    "سلام و وقت بخیر! برای یک نظرسنجی کوتاه خودرویی تماس گرفتم؛ معمولاً چه نوع یا برند خودرویی رو ترجیح می‌دید؟",
+    "سلام، روزتون بخیر! تماس گرفتم بپرسم برای انتخاب خودرو بیشتر چه مدلی یا چه برندی مد نظرتون هست؟",
+    "سلام وقتتون بخیر، از بخش نظرسنجی خودرو تماس می‌گیرم؛ چه خودرویی رو به عنوان گزینه مورد علاقتون ترجیح می‌دید؟",
+]
+
+GREETING_STYLES = [
+    "گرم، صمیمی و محاوره‌ای",
+    "محترمانه، کوتاه و روان",
+    "مودبانه و دوستانه با لحن تلفنی طبیعی",
+    "مختصر، حرفه‌ای و خوش‌برخورد",
+]
+
+
+class _OpeningGreeting(BaseModel):
+    greeting_text: str
+
+
+def _generate_opening_greeting(prompt_version: str, use_llm: bool) -> tuple[str, dict[str, Any]]:
+    if not use_llm:
+        return FALLBACK_GREETINGS_FA[0], {}
+
+    _, prompt_text = load_prompt(prompt_version)
+    style = random.choice(GREETING_STYLES)
+    user_instruction = (
+        f"یک جمله سلام تلفنی طبیعی، کوتاه و فارسی برای شروع تماس نظرسنجی خودرو بنویس و از مخاطب بپرس "
+        f"چه نوع یا برند خودرویی را ترجیح می‌دهد. لحن: {style}. "
+        f"فقط فارسی بنویس، متن را کوتاه نگه دار و تنوع داشته باش.\n"
+        f'خروجی فقط JSON باشد: {{"greeting_text": "..."}}'
+    )
+    try:
+        parsed, tel = get_gateway().generate_structured_json(
+            system_instruction=prompt_text.strip(),
+            user_content=user_instruction,
+            schema_cls=_OpeningGreeting,
+            temperature=0.75,
+        )
+        text = parsed.greeting_text.strip()
+        if text:
+            return text, tel
+    except Exception:
+        pass
+
+    return random.choice(FALLBACK_GREETINGS_FA), {}
 
 
 def start_call(
@@ -54,22 +97,26 @@ def start_call(
         )
         return trace  # type: ignore[return-value]
 
+    greeting_text, opening_llm_tel = _generate_opening_greeting(
+        chosen_version, use_llm=(trigger_source != "eval")
+    )
+
     audio_url = None
     tts_tel: dict[str, Any] = {}
     if synthesize_opening:
         audio_url, _, tts_tel = synthesize_agent_reply(
-            OPENING_GREETING_EN_FA,
+            greeting_text,
             file_stem=f"{call_id}_t0",
         )
 
     opening_turn = {
         "turn_index": 0,
         "speaker": "agent",
-        "text": OPENING_GREETING_EN_FA,
+        "text": greeting_text,
         "timestamp": db.now_iso(),
         "audio_url": audio_url,
         "stt_ms": None,
-        "llm_ms": None,
+        "llm_ms": opening_llm_tel.get("latency_ms"),
         "tts_ms": tts_tel.get("latency_ms"),
     }
 
@@ -82,7 +129,7 @@ def start_call(
         status="active",
         transcript=[opening_turn],
         telemetry={
-            "llm_calls": [],
+            "llm_calls": [{"stage": "opening_greeting", **opening_llm_tel}] if opening_llm_tel else [],
             "stt_calls": [],
             "tts_calls": [tts_tel] if tts_tel else [],
         },
@@ -159,11 +206,11 @@ def process_caller_transcript_turn(
         system_instruction=system_inst,
         user_content=user_payload,
         schema_cls=TurnDecision,
-        temperature=0.1,
+        temperature=0.25,
     )
     telemetry["llm_calls"].append({"stage": "turn_reply", **llm_tel})
 
-    # اعمال قوانین قطعی در سطح Orchestrator (دروازه سطح گفتگو)
+    # اعمال قوانین قطعی در سطح Orchestrator
     det_oos = detect_out_of_scope_in_text(clean_text)
     if det_oos:
         decision.detected_out_of_scope = sorted(set(decision.detected_out_of_scope + det_oos))
@@ -226,12 +273,6 @@ def process_caller_transcript_turn(
 
 
 def finalize_call(call_id: str, eval_mode: bool = False) -> dict[str, Any]:
-    """
-    پایان تماس:
-    ۱) استخراج یک شیء Intent تایپ‌شده از کل مکالمه (نه یک جمله)
-    ۲) اجرای Post-Call Safety Gate قطعی
-    ۳) Execute + Verify در SQLite یا ثبت دقیق دلیل عدم درج
-    """
     trace = db.get_call_trace(call_id)
     if not trace:
         raise ValueError(f"Call trace not found: {call_id}")

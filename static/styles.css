@@ -339,3 +339,5 @@ tr.clickable:hover {
 .mt { margin-top: 14px; }
 .inline-label { font-size: 0.85rem; display: flex; align-items: center; gap: 6px; }
 .checkbox-label { font-size: 0.84rem; display: flex; align-items: center; gap: 6px; }
+
+.inline-form input[type="text"] { flex: 1; min-width: 180px; }

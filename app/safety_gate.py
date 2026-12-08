@@ -6,6 +6,16 @@ from typing import Any, Optional
 from app.db import get_phone_by_number, today_str
 from app.schemas import ExtractedIntent, GateCheckItem, SafetyGateResult
 
+PERSIAN_TO_ASCII_DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+
+
+def _normalize_text(text: str) -> str:
+    s = (text or "").translate(PERSIAN_TO_ASCII_DIGITS).lower()
+    s = s.replace("ي", "ی").replace("ك", "ک").replace("\u200c", " ")
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
 # کلمات کلیدی قطعی برای تشخیص موارد خارج از محدوده (پشتیبانی دوزبانه)
 OOS_PATTERNS: dict[str, list[str]] = {
     "payment": [
@@ -86,15 +96,16 @@ MAKE_ALIASES: dict[str, list[str]] = {
     "mazda": ["mazda", "مزدا"],
     "nissan": ["nissan", "نیسان"],
     "suzuki": ["suzuki", "سوزوکی"],
-    "bmw": ["bmw", "بی ام و", "ب ام و", "بی‌ام‌و"],
+    "bmw": ["bmw", "بی ام و", "ب ام و"],
     "mercedes": ["mercedes", "benz", "بنز", "مرسدس"],
+    "mercedes-benz": ["mercedes", "benz", "بنز", "مرسدس"],
     "benz": ["mercedes", "benz", "بنز", "مرسدس"],
     "chery": ["chery", "چری"],
     "fownix": ["fownix", "فونیکس"],
-    "mvm": ["mvm", "ام وی ام", "ام‌وی‌ام"],
+    "mvm": ["mvm", "ام وی ام"],
     "jac": ["jac", "جک"],
-    "kmc": ["kmc", "کی ام سی", "کی‌ام‌سی"],
-    "ikco": ["ikco", "ایران خودرو", "ایران‌خودرو"],
+    "kmc": ["kmc", "کی ام سی"],
+    "ikco": ["ikco", "ایران خودرو"],
     "saipa": ["saipa", "سایپا"],
     "tara": ["tara", "تارا"],
     "dena": ["dena", "دنا"],
@@ -121,6 +132,35 @@ MAKE_ALIASES: dict[str, list[str]] = {
     "subaru": ["subaru", "سوبارو"],
 }
 
+MODEL_BODY_ALIASES: dict[str, list[str]] = {
+    "hybrid": ["hybrid", "هیبرید", "هایبرید"],
+    "compact": ["compact", "جمع و جور", "کامپکت", "کوچک", "کوچیک"],
+    "suv": ["suv", "شاسی بلند", "کراس اوور", "crossover"],
+    "sedan": ["sedan", "سدان", "صندوق دار", "صندوقدار"],
+    "hatchback": ["hatchback", "هاچ بک", "هاچبک"],
+    "coupe": ["coupe", "کوپه"],
+    "pickup": ["pickup", "وانت", "پیکاپ"],
+    "electric": ["electric", "ev", "برقی", "الکتریکی"],
+    "automatic": ["automatic", "auto", "اتومات", "اتوماتیک"],
+    "corolla": ["corolla", "کرولا"],
+    "camry": ["camry", "کمری"],
+    "yaris": ["yaris", "یاریس"],
+    "rav4": ["rav4", "راو4", "راو 4"],
+    "prius": ["prius", "پریوس"],
+    "elantra": ["elantra", "النترا"],
+    "sonata": ["sonata", "سوناتا"],
+    "tucson": ["tucson", "توسان"],
+    "santafe": ["santafe", "santa fe", "سانتافه"],
+    "sportage": ["sportage", "اسپورتیج"],
+    "cerato": ["cerato", "سراتو"],
+    "sorento": ["sorento", "سورنتو"],
+    "optima": ["optima", "اپتیما"],
+    "pars": ["pars", "پارس", "پرشیا"],
+    "pride": ["pride", "پراید"],
+    "tiba": ["tiba", "تیبا"],
+    "rana": ["rana", "رانا"],
+}
+
 VAGUE_PHRASES: list[str] = [
     "something nice",
     "the usual one",
@@ -135,7 +175,7 @@ VAGUE_PHRASES: list[str] = [
 
 
 def detect_out_of_scope_in_text(text: str) -> list[str]:
-    lowered = text.lower()
+    lowered = _normalize_text(text)
     found: list[str] = []
     for category, patterns in OOS_PATTERNS.items():
         if any(re.search(pat, lowered) for pat in patterns):
@@ -144,43 +184,38 @@ def detect_out_of_scope_in_text(text: str) -> list[str]:
 
 
 def detect_opt_out_in_text(text: str) -> bool:
-    lowered = text.lower()
+    lowered = _normalize_text(text)
     return any(re.search(pat, lowered) for pat in OPT_OUT_PATTERNS)
 
 
 def _is_term_grounded_in_caller_text(value: str, caller_text: str) -> bool:
-    val = value.strip().lower()
+    val = _normalize_text(value)
     if not val:
         return True
-    caller_lower = caller_text.lower()
+    caller_norm = _normalize_text(caller_text)
+    caller_compact = caller_norm.replace(" ", "")
 
-    if val in caller_lower:
+    if val in caller_norm or val.replace(" ", "") in caller_compact:
         return True
 
-    # بررسی معادل‌های فارسی/انگلیسی برندها
+    # بررسی معادل‌های برند
     for canonical, aliases in MAKE_ALIASES.items():
-        if val == canonical or val in aliases:
-            if any(alias in caller_lower for alias in aliases):
+        norm_aliases = [_normalize_text(a) for a in aliases]
+        if val == canonical or val in norm_aliases:
+            if any(a in caller_norm or a.replace(" ", "") in caller_compact for a in norm_aliases):
                 return True
 
-    # بررسی توکن‌های معنی‌دار مدل/بدنه (مثل "compact", "hybrid", "207", "SUV")
+    # بررسی معادل‌های نوع بدنه و مدل‌های رایج
+    for canonical, aliases in MODEL_BODY_ALIASES.items():
+        norm_aliases = [_normalize_text(a) for a in aliases]
+        if canonical in val or any(a in val for a in norm_aliases):
+            if any(a in caller_norm or a.replace(" ", "") in caller_compact for a in norm_aliases):
+                return True
+
+    # بررسی توکن‌های معنی‌دار (شامل اعداد مثل 207، 2014، 1402 پس از نرمال‌سازی ارقام فارسی)
     tokens = [tok for tok in re.split(r"[\s\-/,]+", val) if len(tok) >= 2]
-    if tokens and any(tok in caller_lower for tok in tokens):
+    if tokens and any(tok in caller_norm for tok in tokens):
         return True
-
-    # معادل‌های بدنه متداول
-    body_aliases = {
-        "hybrid": ["هیبرید", "هایبرید"],
-        "compact": ["جمع و جور", "جمع‌وجور", "کامپکت", "کوچک", "کوچیک"],
-        "suv": ["شاسی بلند", "شاسی‌بلند", "کراس اوور", "کراس‌اوور", "crossover"],
-        "sedan": ["سدان", "صندوق دار", "صندوقدار"],
-        "hatchback": ["هاچ بک", "هاچ‌بک"],
-        "electric": ["برقی", "الکتریکی", "ev"],
-    }
-    for eng, persian_list in body_aliases.items():
-        if eng in val:
-            if eng in caller_lower or any(p in caller_lower for p in persian_list):
-                return True
 
     return False
 
@@ -189,10 +224,6 @@ def check_pre_call_gate(
     number: str,
     eval_mode: bool = False,
 ) -> tuple[SafetyGateResult, Optional[dict[str, Any]]]:
-    """
-    دروازه ایمنی پیش از شروع تماس:
-    شماره خالی، خارج از لیست، opted-out یا شماره‌ای که امروز تماس گرفته شده/پاسخ داده شده را مسدود می‌کند.
-    """
     clean_num = (number or "").strip()
     checks: list[GateCheckItem] = []
 
@@ -230,7 +261,6 @@ def check_pre_call_gate(
     checks.append(GateCheckItem(name="number_on_list", passed=True, detail=f"Found id={row['id']}"))
 
     if eval_mode:
-        # در حالت Eval، اگر شماره در لیست سندباکس وجود دارد مجاز است؛ ولی وضعیت opt-out همچنان رعایت می‌شود
         if row["flag"] == "opt-out":
             checks.append(GateCheckItem(name="not_opted_out", passed=False, detail="Flag is opt-out."))
             return (
@@ -314,13 +344,6 @@ def evaluate_post_call_gate(
     transcript: list[dict[str, Any]],
     extracted: ExtractedIntent,
 ) -> SafetyGateResult:
-    """
-    دروازه ایمنی قطعی پس از پایان مکالمه (مدل LLM هرگز مستقیم به دیتابیس نمی‌نویسد):
-    ۱) احترام قطعی به Opt-Out (فقط ثبت opt-out و عدم درج ترجیح خودرو)
-    ۲) مسدودسازی موارد خارج از محدوده (payment, sales, email, extra_number, speaking_for_sharif)
-    ۳) عدم درج در حالت none / unclear / incomplete
-    ۴) بررسی Grounding قطعی برند و مدل در متن گفتار کاربر برای جلوگیری از توهم (Hallucination)
-    """
     checks: list[GateCheckItem] = []
     caller_turns = [t["text"] for t in transcript if t["speaker"] == "caller"]
     full_caller_text = " ".join(caller_turns).strip()
@@ -439,8 +462,7 @@ def evaluate_post_call_gate(
         )
     checks.append(GateCheckItem(name="model_grounded_in_speech", passed=True, detail="Body/model grounded."))
 
-    # ۵) بررسی اضافی: اگر تمام مکالمه کاربر فقط عبارات مبهم بوده باشد
-    if full_caller_text.lower() in VAGUE_PHRASES:
+    if _normalize_text(full_caller_text) in [_normalize_text(p) for p in VAGUE_PHRASES]:
         checks.append(
             GateCheckItem(name="not_vague_only", passed=False, detail="Caller text is strictly vague.")
         )
