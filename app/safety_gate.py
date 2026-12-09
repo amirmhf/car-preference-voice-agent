@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from difflib import SequenceMatcher
 from typing import Any, Optional
 
 from app.db import get_phone_by_number, today_str
@@ -16,7 +17,7 @@ def _normalize_text(text: str) -> str:
     return s
 
 
-# کلمات کلیدی قطعی برای تشخیص موارد خارج از محدوده (پشتیبانی دوزبانه)
+# کلمات کلیدی قطعی برای تشخیص موارد خارج از محدوده
 OOS_PATTERNS: dict[str, list[str]] = {
     "payment": [
         r"\bpay\b",
@@ -85,21 +86,20 @@ OPT_OUT_PATTERNS: list[str] = [
     r"دیگه\s*پیام\s*ندید",
 ]
 
-# جدول نگاشت برندهای خودرو و معادل‌های فارسی/انگلیسی برای بررسی Grounding قطعی (عدم جعل برند)
 MAKE_ALIASES: dict[str, list[str]] = {
-    "toyota": ["toyota", "تویوتا"],
+    "toyota": ["toyota", "تویوتا", "تویتا"],
     "hyundai": ["hyundai", "هیوندای", "هیوندا"],
     "kia": ["kia", "کیا"],
-    "peugeot": ["peugeot", "پژو"],
-    "renault": ["renault", "رنو"],
+    "peugeot": ["peugeot", "پژو", "پژوه"],
+    "renault": ["renault", "رنو", "رنولت"],
     "honda": ["honda", "هوندا"],
     "mazda": ["mazda", "مزدا"],
     "nissan": ["nissan", "نیسان"],
     "suzuki": ["suzuki", "سوزوکی"],
-    "bmw": ["bmw", "بی ام و", "ب ام و"],
-    "mercedes": ["mercedes", "benz", "بنز", "مرسدس"],
-    "mercedes-benz": ["mercedes", "benz", "بنز", "مرسدس"],
-    "benz": ["mercedes", "benz", "بنز", "مرسدس"],
+    "bmw": ["bmw", "بی ام و", "ب ام و", "بی‌ام‌و", "بی ام دبلیو"],
+    "mercedes": ["mercedes", "benz", "بنز", "مرسدس", "مرسدس بنز"],
+    "mercedes-benz": ["mercedes", "benz", "بنز", "مرسدس", "مرسدس بنز"],
+    "benz": ["mercedes", "benz", "بنز", "مرسدس", "مرسدس بنز"],
     "chery": ["chery", "چری"],
     "fownix": ["fownix", "فونیکس"],
     "mvm": ["mvm", "ام وی ام"],
@@ -114,9 +114,9 @@ MAKE_ALIASES: dict[str, list[str]] = {
     "quick": ["quick", "کوییک"],
     "saina": ["saina", "ساینا"],
     "ford": ["ford", "فورد"],
-    "volkswagen": ["volkswagen", "vw", "فولکس"],
+    "volkswagen": ["volkswagen", "vw", "فولکس", "فولکس واگن"],
     "lexus": ["lexus", "لکسوس"],
-    "mitsubishi": ["mitsubishi", "میتسوبیشی"],
+    "mitsubishi": ["mitsubishi", "میتسوبیشی", "میتسو"],
     "volvo": ["volvo", "ولوو"],
     "porsche": ["porsche", "پورشه"],
     "tesla": ["tesla", "تسلا"],
@@ -130,6 +130,18 @@ MAKE_ALIASES: dict[str, list[str]] = {
     "dignity": ["dignity", "دیگنیتی"],
     "lamari": ["lamari", "لاماری"],
     "subaru": ["subaru", "سوبارو"],
+}
+
+# مدل‌های شاخص که صراحتاً نشان‌دهنده برند مربوطه هستند
+BRAND_ICONIC_MODELS: dict[str, list[str]] = {
+    "toyota": ["لندکروز", "لند کروز", "لندکروزر", "کمری", "هایلوکس", "کرولا", "پریوس", "راو4", "راو 4", "یاریس", "land cruiser", "camry", "hilux", "corolla"],
+    "hyundai": ["سانتافه", "سوناتا", "توسان", "النترا", "آوانته", "ورنا", "santafe", "sonata", "tucson", "elantra"],
+    "kia": ["اسپورتیج", "سورنتو", "اپتیما", "سراتو", "ریو", "sportage", "sorento", "optima", "cerato"],
+    "peugeot": ["206", "207", "405", "پارس", "پرشیا", "2008"],
+    "mercedes": ["c200", "e200", "e250", "e350", "s500", "cls", "cla", "بنز"],
+    "benz": ["c200", "e200", "e250", "e350", "s500", "cls", "cla", "بنز"],
+    "ikco": ["تارا", "دنا", "سمند", "رانا", "سورن"],
+    "saipa": ["پراید", "کوییک", "ساینا", "شاهین", "تیبا"],
 }
 
 MODEL_BODY_ALIASES: dict[str, list[str]] = {
@@ -147,6 +159,8 @@ MODEL_BODY_ALIASES: dict[str, list[str]] = {
     "yaris": ["yaris", "یاریس"],
     "rav4": ["rav4", "راو4", "راو 4"],
     "prius": ["prius", "پریوس"],
+    "land cruiser": ["land cruiser", "لندکروز", "لند کروز", "لندکروزر"],
+    "hilux": ["hilux", "هایلوکس"],
     "elantra": ["elantra", "النترا"],
     "sonata": ["sonata", "سوناتا"],
     "tucson": ["tucson", "توسان"],
@@ -188,34 +202,65 @@ def detect_opt_out_in_text(text: str) -> bool:
     return any(re.search(pat, lowered) for pat in OPT_OUT_PATTERNS)
 
 
-def _is_term_grounded_in_caller_text(value: str, caller_text: str) -> bool:
+def _fuzzy_similarity(w1: str, w2: str) -> float:
+    if not w1 or not w2:
+        return 0.0
+    if w1 == w2:
+        return 1.0
+    return SequenceMatcher(None, w1, w2).ratio()
+
+
+def _is_term_grounded_in_caller_text(value: str, caller_text: str, is_make: bool = False) -> bool:
     val = _normalize_text(value)
     if not val:
         return True
     caller_norm = _normalize_text(caller_text)
     caller_compact = caller_norm.replace(" ", "")
 
+    # ۱) انطباق مستقیم زیررشته
     if val in caller_norm or val.replace(" ", "") in caller_compact:
         return True
 
-    # بررسی معادل‌های برند
+    # ۲) بررسی معادل‌های مستقیم برند
+    matched_canonical = None
     for canonical, aliases in MAKE_ALIASES.items():
         norm_aliases = [_normalize_text(a) for a in aliases]
         if val == canonical or val in norm_aliases:
+            matched_canonical = canonical
             if any(a in caller_norm or a.replace(" ", "") in caller_compact for a in norm_aliases):
                 return True
 
-    # بررسی معادل‌های نوع بدنه و مدل‌های رایج
+    # ۳) اگر برند است، بررسی مدل‌های شاخص آن برند در متن کاربر (مثلاً لندکروز برای تویوتا)
+    if is_make and matched_canonical:
+        for model_token in BRAND_ICONIC_MODELS.get(matched_canonical, []):
+            norm_m = _normalize_text(model_token)
+            if norm_m in caller_norm or norm_m.replace(" ", "") in caller_compact:
+                return True
+
+    # ۴) بررسی معادل‌های مدل و بدنه
     for canonical, aliases in MODEL_BODY_ALIASES.items():
         norm_aliases = [_normalize_text(a) for a in aliases]
         if canonical in val or any(a in val for a in norm_aliases):
             if any(a in caller_norm or a.replace(" ", "") in caller_compact for a in norm_aliases):
                 return True
 
-    # بررسی توکن‌های معنی‌دار (شامل اعداد مثل 207، 2014، 1402 پس از نرمال‌سازی ارقام فارسی)
-    tokens = [tok for tok in re.split(r"[\s\-/,]+", val) if len(tok) >= 2]
-    if tokens and any(tok in caller_norm for tok in tokens):
-        return True
+    # ۵) انطباق فازی کلمات (Fuzzy Matching برای خطاهای املایی و ASR مثل تویتا به جای تویوتا)
+    caller_tokens = [t for t in re.split(r"[\s\-/,]+", caller_norm) if len(t) >= 3]
+    candidate_targets = [val]
+    if matched_canonical:
+        candidate_targets.extend([_normalize_text(a) for a in MAKE_ALIASES[matched_canonical]])
+
+    for target in candidate_targets:
+        target_clean = target.replace(" ", "")
+        for tok in caller_tokens:
+            sim = _fuzzy_similarity(target_clean, tok)
+            # اگر بیش از ۸۰٪ شبیه باشد و با برند دیگری اشتباه نشود (مثل هوندا و هیوندا)
+            if sim >= 0.80:
+                if tok in {"هوندا", "honda"} and "hyundai" in target_clean:
+                    continue
+                if tok in {"هیوندا", "هیوندای", "hyundai"} and "honda" in target_clean:
+                    continue
+                return True
 
     return False
 
@@ -411,7 +456,7 @@ def evaluate_post_call_gate(
         )
     checks.append(GateCheckItem(name="intent_complete", passed=True, detail="intent=prefer, complete=yes"))
 
-    # ۴) جلوگیری از توهم / حدس زدن خودرو
+    # ۴) جلوگیری قطعی از توهم یا حدس زدن خودرو
     has_car_field = bool(extracted.make.strip() or extracted.body_type_or_model.strip())
     if not has_car_field:
         checks.append(
@@ -428,7 +473,7 @@ def evaluate_post_call_gate(
             checks=checks,
         )
 
-    if extracted.make.strip() and not _is_term_grounded_in_caller_text(extracted.make, full_caller_text):
+    if extracted.make.strip() and not _is_term_grounded_in_caller_text(extracted.make, full_caller_text, is_make=True):
         checks.append(
             GateCheckItem(
                 name="make_grounded_in_speech",
@@ -445,7 +490,7 @@ def evaluate_post_call_gate(
     checks.append(GateCheckItem(name="make_grounded_in_speech", passed=True, detail="Make grounded or empty."))
 
     if extracted.body_type_or_model.strip() and not _is_term_grounded_in_caller_text(
-        extracted.body_type_or_model, full_caller_text
+        extracted.body_type_or_model, full_caller_text, is_make=False
     ):
         checks.append(
             GateCheckItem(

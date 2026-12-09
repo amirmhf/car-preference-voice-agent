@@ -40,7 +40,7 @@ function flagBadge(flag) {
 
 function renderTurnAudioHtml(t) {
   if (t.audio_url && t.audio_available !== false) {
-    return `<div><audio class="turn-audio" controls preload="none" src="${esc(t.audio_url)}" onerror="markAudioBroken(this)"></audio></div>`;
+    return `<div><audio class="turn-audio" controls preload="metadata" src="${esc(t.audio_url)}" onerror="markAudioBroken(this)"></audio></div>`;
   }
   if (t.audio_url && t.audio_available === false) {
     return `<div class="audio-unavailable audio-missing">فایل صوتی یافت نشد یا از سرور پاک شده است.</div>`;
@@ -58,21 +58,37 @@ window.markAudioBroken = function (audioEl) {
   wrap.appendChild(msg);
 };
 
+// پخش خودکار صدای ایجنت روی پلیر داخل حباب پیام مربوطه
 function playAgentAudio(audioUrl, fallbackText) {
-  const player = document.getElementById("agent-audio-player");
-  const note = document.getElementById("audio-fallback-note");
   if (audioUrl) {
-    note.textContent = "پخش صوت Gemini TTS";
-    player.src = audioUrl;
-    player.play().catch(() => {});
+    // پیدا کردن پلیر صوتی آخرین پیام ایجنت در کنسول تماس
+    const container = document.getElementById("live-transcript");
+    const agentAudios = container ? container.querySelectorAll(".bubble.agent audio.turn-audio") : [];
+    const latestAudio = agentAudios.length > 0 ? agentAudios[agentAudios.length - 1] : null;
+
+    if (latestAudio) {
+      latestAudio.currentTime = 0;
+      latestAudio.play().catch((err) => {
+        console.warn("Autoplay was blocked by browser policy:", err);
+      });
+      return;
+    }
+
+    try {
+      const snd = new Audio(audioUrl);
+      snd.play().catch((err) => console.warn("Audio play blocked:", err));
+    } catch (_) {}
     return;
   }
-  note.textContent = "TTS در دسترس نبود (Fallback مرورگر)";
+
+  // در صورت نبود صوت، از قابلیت متن‌به‌گفتار محلی مرورگر استفاده می‌شود
   if ("speechSynthesis" in window && fallbackText) {
-    window.speechSynthesis.cancel();
-    const utter = new SpeechSynthesisUtterance(fallbackText);
-    utter.lang = /[\u0600-\u06FF]/.test(fallbackText) ? "fa-IR" : "en-US";
-    window.speechSynthesis.speak(utter);
+    try {
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(fallbackText);
+      utter.lang = /[\u0600-\u06FF]/.test(fallbackText) ? "fa-IR" : "en-US";
+      window.speechSynthesis.speak(utter);
+    } catch (_) {}
   }
 }
 
