@@ -32,7 +32,6 @@ def _wrap_pcm_as_wav(
 def normalize_audio_for_stt(audio_bytes: bytes, filename: str) -> tuple[bytes, str]:
     """
     تبدیل فایل‌های webm/ogg ضبط‌شده در مرورگر به wav استاندارد ۱۶ کیلوهرتز (در صورت وجود ffmpeg).
-    اگر ffmpeg نصب نباشد، فایل اصلی ارسال می‌شود.
     """
     ext = Path(filename).suffix.lower()
     if ext in {".wav", ".mp3", ".m4a", ".flac"}:
@@ -47,7 +46,19 @@ def normalize_audio_for_stt(audio_bytes: bytes, filename: str) -> tuple[bytes, s
         out_path = Path(tmpdir) / "normalized.wav"
         in_path.write_bytes(audio_bytes)
         proc = subprocess.run(
-            [ffmpeg_bin, "-y", "-i", str(in_path), "-af", "adelay=150:all=1,apad=pad_dur=0.25,highpass=f=80", "-ar", "16000", "-ac", "1", str(out_path)],
+            [
+                ffmpeg_bin,
+                "-y",
+                "-i",
+                str(in_path),
+                "-af",
+                "adelay=150:all=1,apad=pad_dur=0.25,highpass=f=80",
+                "-ar",
+                "16000",
+                "-ac",
+                "1",
+                str(out_path),
+            ],
             capture_output=True,
             timeout=20,
         )
@@ -55,6 +66,15 @@ def normalize_audio_for_stt(audio_bytes: bytes, filename: str) -> tuple[bytes, s
             return out_path.read_bytes(), "caller.wav"
 
     return audio_bytes, filename or "caller.webm"
+
+
+def save_caller_audio(audio_bytes: bytes, filename: str, file_stem: str) -> tuple[str, Path]:
+    settings = get_settings()
+    settings.audio_dir.mkdir(parents=True, exist_ok=True)
+    ext = Path(filename).suffix.lower() or ".webm"
+    out_path = settings.audio_dir / f"{file_stem}{ext}"
+    out_path.write_bytes(audio_bytes)
+    return f"/audio/{out_path.name}", out_path
 
 
 def transcribe_caller_audio(audio_bytes: bytes, filename: str = "caller.webm") -> tuple[str, dict[str, Any]]:
@@ -69,9 +89,6 @@ def synthesize_agent_reply(
     file_stem: Optional[str] = None,
     prefer_wav: bool = False,
 ) -> tuple[Optional[str], Optional[Path], dict[str, Any]]:
-    """
-    تولید فایل صوتی برای پخش صدای ایجنت با پسوند واقعی (wav یا mp3).
-    """
     settings = get_settings()
     out_dir = target_dir or settings.audio_dir
     out_dir.mkdir(parents=True, exist_ok=True)

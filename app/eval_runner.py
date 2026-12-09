@@ -269,6 +269,7 @@ def run_eval_suite(
                         filename=audio_path.name,
                         eval_mode=case["eval_mode"],
                         synthesize_reply=synthesize_agent_replies,
+                        caller_audio_url=f"/eval-audio/{audio_path.name}",
                     )
                 else:
                     audio_mode = "text_fallback"

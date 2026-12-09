@@ -52,6 +52,7 @@ app = FastAPI(
 settings = get_settings()
 app.mount("/static", StaticFiles(directory="static"), name="static")
 app.mount("/audio", StaticFiles(directory=str(settings.audio_dir)), name="audio")
+app.mount("/eval-audio", StaticFiles(directory=str(settings.eval_audio_dir)), name="eval_audio")
 
 
 @app.get("/")

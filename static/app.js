@@ -38,6 +38,26 @@ function flagBadge(flag) {
   return `<span class="badge badge-bad">opt-out</span>`;
 }
 
+function renderTurnAudioHtml(t) {
+  if (t.audio_url && t.audio_available !== false) {
+    return `<div><audio class="turn-audio" controls preload="none" src="${esc(t.audio_url)}" onerror="markAudioBroken(this)"></audio></div>`;
+  }
+  if (t.audio_url && t.audio_available === false) {
+    return `<div class="audio-unavailable audio-missing">فایل صوتی یافت نشد یا از سرور پاک شده است.</div>`;
+  }
+  return `<div class="audio-unavailable">صوتی برای این نوبت ضبط/ذخیره نشده است (نوبت متنی یا تماس قدیمی).</div>`;
+}
+
+window.markAudioBroken = function (audioEl) {
+  const wrap = audioEl.parentElement;
+  if (!wrap) return;
+  audioEl.remove();
+  const msg = document.createElement("div");
+  msg.className = "audio-unavailable audio-missing";
+  msg.textContent = "فایل صوتی قابل پخش نیست یا از سرور پاک شده است.";
+  wrap.appendChild(msg);
+};
+
 function playAgentAudio(audioUrl, fallbackText) {
   const player = document.getElementById("agent-audio-player");
   const note = document.getElementById("audio-fallback-note");
@@ -177,7 +197,8 @@ function renderActiveCall(trace) {
       return `
         <div class="bubble ${esc(t.speaker)}">
           <span class="bubble-meta">${t.speaker === "agent" ? "ایجنت Gemini" : "تماس‌گیرنده"} ${stats ? `(${stats})` : ""}</span>
-          ${esc(t.text)}
+          <div>${esc(t.text)}</div>
+          ${renderTurnAudioHtml(t)}
         </div>`;
     })
     .join("");
@@ -234,12 +255,28 @@ function renderPreferences() {
 function inspectTraceObj(t) {
   const box = document.getElementById("trace-inspector");
   const turnsHtml = (t.transcript || [])
-    .map((x) => `<li><strong>${esc(x.speaker)}</strong>: ${esc(x.text)}</li>`)
+    .map((x) => {
+      const stats = [
+        x.stt_ms != null ? `STT:${x.stt_ms}ms` : null,
+        x.llm_ms != null ? `LLM:${x.llm_ms}ms` : null,
+        x.tts_ms != null ? `TTS:${x.tts_ms}ms` : null,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      const who = x.speaker === "agent" ? "ایجنت Gemini" : "تماس‌گیرنده";
+      return `
+        <div class="trace-turn-card ${esc(x.speaker)}">
+          <span class="bubble-meta">${who} (Turn ${x.turn_index})${stats ? ` · ${stats}` : ""}</span>
+          <div>${esc(x.text)}</div>
+          ${renderTurnAudioHtml(x)}
+        </div>`;
+    })
     .join("");
 
-  const resumeBtn = t.status === "active"
-    ? `<button class="btn btn-primary btn-sm" onclick="resumeActiveCall('${esc(t.call_id)}')">ادامه این تماس در کنسول زنده</button>`
-    : "";
+  const resumeBtn =
+    t.status === "active"
+      ? `<button class="btn btn-primary btn-sm" onclick="resumeActiveCall('${esc(t.call_id)}')">ادامه این تماس در کنسول زنده</button>`
+      : "";
 
   box.innerHTML = `
     <div class="mini-item" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
@@ -251,8 +288,8 @@ function inspectTraceObj(t) {
       </div>
       ${resumeBtn}
     </div>
-    <h4 class="mt">رونوشت کامل مکالمه</h4>
-    <ul>${turnsHtml || "<li class='muted'>مکالمه‌ای انجام نشده (Pre-call blocked)</li>"}</ul>
+    <h4 class="mt">رونوشت کامل مکالمه و فایل‌های صوتی</h4>
+    <div class="trace-turn-list">${turnsHtml || "<div class='muted'>مکالمه‌ای انجام نشده (Pre-call blocked)</div>"}</div>
     <h4>Intent استخراج‌شده از کل مکالمه</h4>
     <pre class="code-box">${esc(JSON.stringify(t.intent, null, 2))}</pre>
     <h4>نتیجه دروازه ایمنی (Safety Gate)</h4>
@@ -275,6 +312,13 @@ function inspectTraceObj(t) {
 window.inspectTrace = function (callId) {
   const t = (dashboardState.call_traces || []).find((x) => x.call_id === callId);
   if (t) inspectTraceObj(t);
+};
+
+window.resumeActiveCall = function (callId) {
+  const t = (dashboardState.call_traces || []).find((x) => x.call_id === callId);
+  if (!t) return;
+  renderActiveCall(t);
+  document.querySelector('[data-tab="tab-voice"]').click();
 };
 
 function renderFeedbackList(callId) {
@@ -601,10 +645,3 @@ document.getElementById("feedback-form").addEventListener("submit", async (e) =>
 
 loadHealth();
 refreshDashboard();
-
-window.resumeActiveCall = function (callId) {
-  const t = (dashboardState.call_traces || []).find((x) => x.call_id === callId);
-  if (!t) return;
-  renderActiveCall(t);
-  document.querySelector('[data-tab="tab-voice"]').click();
-};

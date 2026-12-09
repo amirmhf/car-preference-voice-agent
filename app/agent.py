@@ -18,7 +18,7 @@ from app.safety_gate import (
     evaluate_post_call_gate,
 )
 from app.schemas import ExtractedIntent, TurnDecision
-from app.speech import synthesize_agent_reply, transcribe_caller_audio
+from app.speech import normalize_audio_for_stt, save_caller_audio, synthesize_agent_reply
 
 FALLBACK_GREETINGS_FA = [
     "سلام و وقت بخیر! برای یک نظرسنجی کوتاه خودرویی تماس گرفتم؛ معمولاً چه نوع یا برند خودرویی رو ترجیح می‌دید؟",
@@ -147,14 +147,32 @@ def process_caller_audio_turn(
     filename: str = "caller.webm",
     eval_mode: bool = False,
     synthesize_reply: bool = True,
+    caller_audio_url: Optional[str] = None,
 ) -> dict[str, Any]:
-    transcript_text, stt_tel = transcribe_caller_audio(audio_bytes, filename=filename)
+    trace = db.get_call_trace(call_id)
+    if not trace:
+        raise ValueError(f"Call trace not found: {call_id}")
+    if trace["status"] != "active":
+        raise ValueError(f"Call {call_id} is already {trace['status']}")
+
+    norm_bytes, norm_name = normalize_audio_for_stt(audio_bytes, filename)
+    saved_url = caller_audio_url
+    if saved_url is None:
+        next_idx = len(trace.get("transcript") or [])
+        saved_url, _ = save_caller_audio(
+            norm_bytes,
+            norm_name,
+            file_stem=f"{call_id}_caller_t{next_idx}",
+        )
+
+    transcript_text, stt_tel = get_gateway().transcribe_audio(norm_bytes, filename=norm_name)
     return process_caller_transcript_turn(
         call_id=call_id,
         transcript_text=transcript_text,
         stt_tel=stt_tel,
         eval_mode=eval_mode,
         synthesize_reply=synthesize_reply,
+        caller_audio_url=saved_url,
     )
 
 
@@ -164,6 +182,7 @@ def process_caller_transcript_turn(
     stt_tel: Optional[dict[str, Any]] = None,
     eval_mode: bool = False,
     synthesize_reply: bool = True,
+    caller_audio_url: Optional[str] = None,
 ) -> dict[str, Any]:
     settings = get_settings()
     trace = db.get_call_trace(call_id)
@@ -186,7 +205,7 @@ def process_caller_transcript_turn(
         "speaker": "caller",
         "text": clean_text,
         "timestamp": db.now_iso(),
-        "audio_url": None,
+        "audio_url": caller_audio_url,
         "stt_ms": stt_tel.get("latency_ms") if stt_tel else None,
         "llm_ms": None,
         "tts_ms": None,
@@ -210,7 +229,6 @@ def process_caller_transcript_turn(
     )
     telemetry["llm_calls"].append({"stage": "turn_reply", **llm_tel})
 
-    # اعمال قوانین قطعی در سطح Orchestrator
     det_oos = detect_out_of_scope_in_text(clean_text)
     if det_oos:
         decision.detected_out_of_scope = sorted(set(decision.detected_out_of_scope + det_oos))
@@ -223,7 +241,6 @@ def process_caller_transcript_turn(
         decision.end_reason = "opt_out"
         decision.asked_clarification = False
 
-    # جلوگیری قطعی از پرسیدن بیش از ۱ سوال شفاف‌سازی
     if decision.asked_clarification:
         if clarifications_asked >= settings.max_clarifications:
             decision.asked_clarification = False
@@ -232,7 +249,6 @@ def process_caller_transcript_turn(
         else:
             clarifications_asked += 1
 
-    # سقف ایمنی تعداد نوبت‌ها
     if len(transcript) >= settings.max_call_turns * 2:
         decision.end_call = True
         if decision.end_reason == "continue":

@@ -4,6 +4,7 @@ import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Iterator, Optional
 from zoneinfo import ZoneInfo
 
@@ -217,6 +218,28 @@ def mark_phone_called(number: str, new_flag: Optional[str] = None) -> None:
             )
 
 
+# ---------------- Audio File Verification Helpers ----------------
+
+def _is_audio_url_available(url: Optional[str]) -> bool:
+    if not url:
+        return False
+    settings = get_settings()
+    if url.startswith("/audio/"):
+        return (settings.audio_dir / Path(url).name).is_file()
+    if url.startswith("/eval-audio/"):
+        return (settings.eval_audio_dir / Path(url).name).is_file()
+    return False
+
+
+def _enrich_transcript_audio(transcript: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    enriched = []
+    for t in transcript:
+        item = dict(t)
+        item["audio_available"] = _is_audio_url_available(item.get("audio_url"))
+        enriched.append(item)
+    return enriched
+
+
 # ---------------- Call Traces ----------------
 
 def create_call_trace(
@@ -296,7 +319,8 @@ def update_call_trace(call_id: str, **fields: Any) -> Optional[dict[str, Any]]:
 
 def _deserialize_trace(row: sqlite3.Row) -> dict[str, Any]:
     d = dict(row)
-    d["transcript"] = json.loads(d.pop("transcript_json") or "[]")
+    raw_transcript = json.loads(d.pop("transcript_json") or "[]")
+    d["transcript"] = _enrich_transcript_audio(raw_transcript)
     d["intent"] = json.loads(d.pop("intent_json")) if d.get("intent_json") else None
     d.pop("intent_json", None)
     d["gate"] = json.loads(d.pop("gate_json")) if d.get("gate_json") else None
@@ -337,10 +361,6 @@ def insert_car_preference_idempotent(
     budget: str,
     complete: str,
 ) -> tuple[dict[str, Any], str]:
-    """
-    درج Idempotent در جدول System of Record و بازخوانی فوری (Verify) از دیتابیس.
-    فیلدهای خالی، خالی ("") باقی می‌مانند.
-    """
     created_at = now_iso()
     sql_template = (
         "INSERT OR IGNORE INTO car_preferences "
@@ -366,7 +386,6 @@ def insert_car_preference_idempotent(
     )
     with get_conn() as conn:
         conn.execute(sql_template, params)
-        # Verify: بازخوانی واقعی سطر از SQLite
         row = conn.execute("SELECT * FROM car_preferences WHERE call_id = ?", (call_id,)).fetchone()
         if not row:
             raise RuntimeError("Database verification failed: inserted row could not be read back.")
@@ -476,18 +495,24 @@ def save_eval_result(
         row = conn.execute("SELECT * FROM eval_runs WHERE id = ?", (cur.lastrowid,)).fetchone()
         d = dict(row)
         d["passed"] = bool(d["passed"])
-        d["trace_snapshot"] = json.loads(d.pop("trace_snapshot_json"))
+        snap = json.loads(d.pop("trace_snapshot_json"))
+        snap["transcript"] = _enrich_transcript_audio(snap.get("transcript") or [])
+        d["trace_snapshot"] = snap
         return d
 
 
 def list_eval_runs(limit: int = 50) -> list[dict[str, Any]]:
     with get_conn() as conn:
-        rows = conn.execute("SELECT * FROM eval_runs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        rows = conn.execute(
+            "SELECT * FROM eval_runs ORDER BY id DESC LIMIT ?", (limit,)
+        ).fetchall()
         out = []
         for r in rows:
             d = dict(r)
             d["passed"] = bool(d["passed"])
-            d["trace_snapshot"] = json.loads(d.pop("trace_snapshot_json"))
+            snap = json.loads(d.pop("trace_snapshot_json"))
+            snap["transcript"] = _enrich_transcript_audio(snap.get("transcript") or [])
+            d["trace_snapshot"] = snap
             out.append(d)
         return out
 
