@@ -46,3 +46,4 @@ test_tts.wav
 .idea/
 .DS_Store
 Thumbs.db
+test_tts.*

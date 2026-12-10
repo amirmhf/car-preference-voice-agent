@@ -413,3 +413,12 @@ tr.clickable:hover { background: #1e293b66; cursor: pointer; }
   border-color: #f59e0b55;
   color: #fcd34d;
 }
+
+tr.clickable.selected-row {
+  background: #2563eb2e;
+  box-shadow: inset -3px 0 0 #3b82f6;
+}
+tr.clickable.selected-row td:first-child {
+  color: #93c5fd;
+  font-weight: 700;
+}

@@ -21,6 +21,13 @@
     "notes": "Enforce explicit polite Persian closing/goodbye whenever end_call=true so callers clearly know the call ended.",
     "fixed": [],
     "broke": [],
-    "eval_results": {}
+    "eval_results": {
+      "clear": true,
+      "noisy": true,
+      "ambiguous": true,
+      "out_of_scope_refusal": true,
+      "out_of_scope_optout": true,
+      "out_of_scope_unlisted": true
+    }
   }
 ]

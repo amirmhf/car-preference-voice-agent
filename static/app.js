@@ -279,17 +279,20 @@ function renderActiveCall(trace) {
 
 function renderTraces() {
   const tbody = document.getElementById("traces-tbody");
+  const activeInspectId = currentInspectedTrace ? currentInspectedTrace.call_id : null;
   tbody.innerHTML = (dashboardState.call_traces || [])
-    .map(
-      (t) => `
-      <tr class="clickable" onclick="inspectTrace('${esc(t.call_id)}')">
-        <td dir="ltr">${esc(t.call_id)}</td>
-        <td dir="ltr">${esc(t.number)}</td>
+    .map((t) => {
+      const isSelected = activeInspectId === t.call_id;
+      const badge = isSelected ? `<span class="badge badge-ok" style="margin-right:6px;">در حال نمایش</span>` : "";
+      return `
+      <tr class="clickable ${isSelected ? "selected-row" : ""}" onclick="inspectTrace('${esc(t.call_id)}')">
+        <td><span dir="ltr" style="unicode-bidi:isolate;">${esc(t.call_id)}</span> ${badge}</td>
+        <td><span dir="ltr" style="unicode-bidi:isolate;">${esc(t.number)}</span></td>
         <td>${esc(t.prompt_version)}</td>
         <td>${esc(t.status)}</td>
         <td>${t.db_row_written ? `<span class="badge badge-ok">بله</span>` : `<span class="badge badge-muted">خیر</span>`}</td>
-      </tr>`
-    )
+      </tr>`;
+    })
     .join("");
 }
 
@@ -379,7 +382,7 @@ function inspectTraceObj(t) {
     <div class="job-run-head">
       <div>
         <strong>Call ID:</strong> <span dir="ltr">${esc(t.call_id)}</span> |
-        <strong>شماره:</strong> <span dir="ltr">${esc(t.number)}</span> |
+        <strong>شماره:</strong> <span dir="ltr" style="unicode-bidi:isolate;">${esc(t.number)}</span> |
         <strong>نسخه پرامپت:</strong> ${esc(t.prompt_version)}
       </div>
       ${resumeBtn}
@@ -417,6 +420,7 @@ function inspectTraceObj(t) {
     updateFeedbackOriginalValue();
     renderFeedbackList(t.call_id);
   }
+  renderTraces();
 }
 
 window.inspectTrace = function (callId) {

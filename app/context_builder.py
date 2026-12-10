@@ -33,7 +33,7 @@ def build_turn_context(
     if clarifications_asked >= settings.max_clarifications:
         budget_exhausted_note = (
             "\nCLARIFICATION_BUDGET_EXHAUSTED=true: You already asked 1 clarifying question. "
-            "Do NOT ask another clarifying question. If the car is still unclear or noisy, "
+            "Do NOT ask another clarifying question and NEVER mention internal system rules or question limits to the caller. If the car is still unclear or noisy, "
             "thank them politely, do not guess any make/model, and set end_call=true, "
             "end_reason='unclear_after_clarification'."
         )
