@@ -4,6 +4,7 @@ let selectedEvalGroupId = null;
 let mediaRecorder = null;
 let recordedChunks = [];
 let activeStream = null;
+let currentInspectedTrace = null;
 
 function esc(val) {
   return String(val ?? "")
@@ -33,9 +34,9 @@ function selectedPromptVersion() {
 }
 
 function flagBadge(flag) {
-  if (flag === "eligible") return `<span class="badge badge-ok">eligible</span>`;
-  if (flag === "answered") return `<span class="badge badge-warn">answered</span>`;
-  return `<span class="badge badge-bad">opt-out</span>`;
+  if (flag === "eligible") return `<span class="badge badge-ok">آماده تماس</span>`;
+  if (flag === "answered") return `<span class="badge badge-warn">پاسخ‌داده امروز</span>`;
+  return `<span class="badge badge-bad">منع تماس</span>`;
 }
 
 function renderTurnAudioHtml(t) {
@@ -45,7 +46,7 @@ function renderTurnAudioHtml(t) {
   if (t.audio_url && t.audio_available === false) {
     return `<div class="audio-unavailable audio-missing">فایل صوتی یافت نشد یا از سرور پاک شده است.</div>`;
   }
-  return `<div class="audio-unavailable">صوتی برای این نوبت ضبط/ذخیره نشده است (نوبت متنی یا تماس قدیمی).</div>`;
+  return `<div class="audio-unavailable">صوتی برای این نوبت ثبت نشده است (نوبت متنی یا تماس قدیمی).</div>`;
 }
 
 window.markAudioBroken = function (audioEl) {
@@ -58,10 +59,8 @@ window.markAudioBroken = function (audioEl) {
   wrap.appendChild(msg);
 };
 
-// پخش خودکار صدای ایجنت روی پلیر داخل حباب پیام مربوطه
 function playAgentAudio(audioUrl, fallbackText) {
   if (audioUrl) {
-    // پیدا کردن پلیر صوتی آخرین پیام ایجنت در کنسول تماس
     const container = document.getElementById("live-transcript");
     const agentAudios = container ? container.querySelectorAll(".bubble.agent audio.turn-audio") : [];
     const latestAudio = agentAudios.length > 0 ? agentAudios[agentAudios.length - 1] : null;
@@ -81,7 +80,6 @@ function playAgentAudio(audioUrl, fallbackText) {
     return;
   }
 
-  // در صورت نبود صوت، از قابلیت متن‌به‌گفتار محلی مرورگر استفاده می‌شود
   if ("speechSynthesis" in window && fallbackText) {
     try {
       window.speechSynthesis.cancel();
@@ -97,8 +95,8 @@ async function loadHealth() {
   try {
     const h = await api("/api/health");
     pill.textContent = h.gapgpt_key_configured
-      ? `GapGPT متصل | ${h.models.llm} + ${h.models.stt}`
-      : "هشدار: GAPGPT_API_KEY تنظیم نشده";
+      ? `متصل به گپ‌جی‌پی‌تی | ${h.models.llm} · ${h.models.stt} · ${h.models.tts}`
+      : "هشدار: کلید API گپ‌جی‌پی‌تی تنظیم نشده است";
   } catch (err) {
     pill.textContent = `خطای اتصال: ${err.message}`;
   }
@@ -152,31 +150,77 @@ function renderPhones() {
         <td>${flagBadge(p.flag)}</td>
         <td class="small" dir="ltr">${esc(p.last_called_at || "-")}</td>
         <td>
-          <button class="btn btn-primary btn-sm" onclick="startCallFor('${esc(p.number)}')">تماس</button>
-          <button class="btn btn-secondary btn-sm" onclick="setPhoneFlag(${p.id}, 'eligible')">eligible</button>
-          <button class="btn btn-danger btn-sm" onclick="setPhoneFlag(${p.id}, 'opt-out')">opt-out</button>
+          <button class="btn btn-success btn-sm" onclick="startCallFor('${esc(p.number)}')">تماس</button>
+          <button class="btn btn-info btn-sm" onclick="setPhoneFlag(${p.id}, 'eligible')">مجاز</button>
+          <button class="btn btn-danger btn-sm" onclick="setPhoneFlag(${p.id}, 'opt-out')">منع تماس</button>
         </td>
       </tr>`
     )
     .join("");
 }
 
+// رندر زیبا و ساختاریافته تاریخچه جاب روزانه
 function renderSchedulerRuns() {
   const el = document.getElementById("scheduler-runs-list");
   const runs = dashboardState.scheduler_runs || [];
   if (!runs.length) {
-    el.innerHTML = `<div class="mini-item muted">هنوز جاب روزانه اجرا نشده است.</div>`;
+    el.innerHTML = `<div class="job-run-card muted">هنوز جاب روزانه اجرا نشده است. برای تست روی دکمه «اجرای جاب روزانه» کلیک کنید.</div>`;
     return;
   }
+
   el.innerHTML = runs
-    .map(
-      (r) => `
-      <div class="mini-item">
-        <strong>${esc(r.trigger_type)}</strong> | <span dir="ltr">${esc(r.ran_at)}</span> |
-        تماس‌های شروع‌شده: <strong>${r.calls_started}</strong> |
-        ردشده‌ها: ${esc((r.skipped_rows || []).map((s) => `${s.number}(${s.reason})`).join(", ") || "ندارد")}
-      </div>`
-    )
+    .map((r) => {
+      const trigBadge =
+        r.trigger_type === "cron"
+          ? `<span class="badge badge-ok">زمان‌بندی خودکار</span>`
+          : `<span class="badge badge-warn">اجرای دستی اپراتور</span>`;
+
+      const calledTags = (r.called_numbers || [])
+        .map((c) => {
+          const stFa = c.status === "completed" ? "تکمیل‌شده" : c.status === "active" ? "در جریان" : c.status;
+          return `<span class="called-tag" onclick="inspectTrace('${esc(c.call_id)}'); document.querySelector('[data-tab=tab-traces]').click();" title="مشاهده جزئیات تماس"><span dir="ltr">${esc(c.number)}</span> · ${esc(stFa)}</span>`;
+        })
+        .join("");
+
+      const skippedTags = (r.skipped_rows || [])
+        .map((s) => {
+          const isOptOut = s.flag === "opt-out" || s.reason.includes("opt-out");
+          const cls = isOptOut ? "skipped-optout" : "skipped-answered";
+          const reasonFa = isOptOut
+            ? "منع تماس"
+            : s.reason.includes("answered") || s.reason.includes("already called")
+            ? "پاسخ‌داده قبلی"
+            : s.reason;
+          return `<span class="skipped-tag ${cls}"><span dir="ltr">${esc(s.number)}</span> · ${esc(reasonFa)}</span>`;
+        })
+        .join("");
+
+      return `
+        <div class="job-run-card">
+          <div class="job-run-head">
+            <div>
+              ${trigBadge}
+              <span class="small" dir="ltr" style="margin-right:8px;color:#94a3b8;">${esc(r.ran_at)}</span>
+            </div>
+            <div>
+              <span class="badge badge-ok">آغازشده: ${r.calls_started}</span>
+              <span class="badge badge-muted">واجد شرایط: ${r.eligible_found}</span>
+            </div>
+          </div>
+          ${
+            calledTags
+              ? `<div class="small" style="color:#6ee7b7;">شماره‌های تماس‌گرفته‌شده:</div>
+                 <div class="job-tag-group">${calledTags}</div>`
+              : `<div class="small muted">در این اجرا هیچ شماره واجد شرایطی برای تماس وجود نداشت.</div>`
+          }
+          ${
+            skippedTags
+              ? `<div class="small muted mt" style="margin-top:8px;">شماره‌های ردشده (دروازه ایمنی):</div>
+                 <div class="job-tag-group">${skippedTags}</div>`
+              : ""
+          }
+        </div>`;
+    })
     .join("");
 }
 
@@ -186,7 +230,7 @@ function renderActiveCall(trace) {
   const isActive = trace.status === "active";
 
   badge.className = `badge ${isActive ? "badge-ok" : trace.status === "blocked" ? "badge-bad" : "badge-warn"}`;
-  badge.textContent = `${trace.number} | ${trace.status} | ${trace.prompt_version}`;
+  badge.textContent = `${trace.number} | ${isActive ? "تماس فعال" : trace.status === "blocked" ? "مسدود شده" : "پایان یافته"} | ${trace.prompt_version}`;
 
   document.getElementById("btn-record-mic").disabled = !isActive;
   document.getElementById("audio-file-input").disabled = !isActive;
@@ -197,16 +241,16 @@ function renderActiveCall(trace) {
   const box = document.getElementById("live-transcript");
   const turns = trace.transcript || [];
   if (!turns.length) {
-    box.innerHTML = `<div class="bubble agent">تماس مسدود شد: ${esc(trace.no_write_reason || "Blocked")}</div>`;
+    box.innerHTML = `<div class="bubble agent">تماس با دروازه ایمنی مسدود شد: ${esc(trace.no_write_reason || "Blocked")}</div>`;
     return;
   }
 
   box.innerHTML = turns
     .map((t) => {
       const stats = [
-        t.stt_ms != null ? `STT:${t.stt_ms}ms` : null,
-        t.llm_ms != null ? `LLM:${t.llm_ms}ms` : null,
-        t.tts_ms != null ? `TTS:${t.tts_ms}ms` : null,
+        t.stt_ms != null ? `STT: ${t.stt_ms}ms` : null,
+        t.llm_ms != null ? `LLM: ${t.llm_ms}ms` : null,
+        t.tts_ms != null ? `TTS: ${t.tts_ms}ms` : null,
       ]
         .filter(Boolean)
         .join(" · ");
@@ -222,11 +266,11 @@ function renderActiveCall(trace) {
   if (!isActive && trace.gate) {
     box.innerHTML += `
       <div class="mini-item mt">
-        <strong>پایان تماس — Gate: ${esc(trace.gate.action)}</strong>
+        <strong>وضعیت نهایی مکالمه — Gate: ${esc(trace.gate.action)}</strong>
         ${
           trace.db_row_written
-            ? `<div class="small mt">ردیف در SQLite ثبت شد:</div><pre class="code-box">${esc(JSON.stringify(trace.verified_readback, null, 2))}</pre>`
-            : `<div class="small mt">ثبت نشد: ${esc(trace.no_write_reason)}</div>`
+            ? `<div class="small mt" style="color:#6ee7b7;">سطر ترجیح در پایگاه داده SQLite با موفقیت ذخیره شد:</div><pre class="code-box">${esc(JSON.stringify(trace.verified_readback, null, 2))}</pre>`
+            : `<div class="small mt" style="color:#fcd34d;">عدم درج در جدول خودرو: ${esc(trace.no_write_reason)}</div>`
         }
       </div>`;
   }
@@ -259,16 +303,53 @@ function renderPreferences() {
         <td dir="ltr">${esc(p.number)}</td>
         <td>${esc(p.prompt_version)}</td>
         <td><span class="badge badge-ok">${esc(p.intent)}</span></td>
-        <td>${esc(p.make)}</td>
+        <td><strong>${esc(p.make)}</strong></td>
         <td>${esc(p.body_type_or_model)}</td>
-        <td>${esc(p.budget)}</td>
+        <td>${esc(p.budget || "-")}</td>
         <td>${esc(p.complete)}</td>
       </tr>`
     )
     .join("");
 }
 
+function populateFeedbackFields(trace) {
+  const sel = document.getElementById("fb-field");
+  const baseFields = [
+    { value: "intent", label: "intent" },
+    { value: "make", label: "make" },
+    { value: "body_type_or_model", label: "body_type_or_model" },
+    { value: "budget", label: "budget" },
+    { value: "complete", label: "complete" },
+  ];
+  const callerTurns = (trace.transcript || []).filter((x) => x.speaker === "caller");
+  callerTurns.forEach((ct, idx) => {
+    baseFields.push({
+      value: `transcript_turn_${ct.turn_index}`,
+      label: `transcript_turn_${ct.turn_index} (نوبت ${idx + 1} تماس‌گیرنده)`,
+    });
+  });
+  sel.innerHTML = baseFields
+    .map((f) => `<option value="${esc(f.value)}">${esc(f.label)}</option>`)
+    .join("");
+}
+
+function updateFeedbackOriginalValue() {
+  if (!currentInspectedTrace) return;
+  const field = document.getElementById("fb-field").value;
+  const origInput = document.getElementById("fb-original");
+  const intent = currentInspectedTrace.intent || {};
+
+  if (field.startsWith("transcript_turn_")) {
+    const turnIdx = Number(field.replace("transcript_turn_", ""));
+    const turn = (currentInspectedTrace.transcript || []).find((t) => t.turn_index === turnIdx);
+    origInput.value = turn ? turn.text : "";
+  } else {
+    origInput.value = intent[field] != null ? String(intent[field]) : "";
+  }
+}
+
 function inspectTraceObj(t) {
+  currentInspectedTrace = t;
   const box = document.getElementById("trace-inspector");
   const turnsHtml = (t.transcript || [])
     .map((x) => {
@@ -282,7 +363,7 @@ function inspectTraceObj(t) {
       const who = x.speaker === "agent" ? "ایجنت Gemini" : "تماس‌گیرنده";
       return `
         <div class="trace-turn-card ${esc(x.speaker)}">
-          <span class="bubble-meta">${who} (Turn ${x.turn_index})${stats ? ` · ${stats}` : ""}</span>
+          <span class="bubble-meta">${who} (نوبت ${x.turn_index})${stats ? ` · ${stats}` : ""}</span>
           <div>${esc(x.text)}</div>
           ${renderTurnAudioHtml(x)}
         </div>`;
@@ -291,26 +372,25 @@ function inspectTraceObj(t) {
 
   const resumeBtn =
     t.status === "active"
-      ? `<button class="btn btn-primary btn-sm" onclick="resumeActiveCall('${esc(t.call_id)}')">ادامه این تماس در کنسول زنده</button>`
+      ? `<button class="btn btn-primary btn-sm" onclick="resumeActiveCall('${esc(t.call_id)}')">ادامه این تماس در کنسول</button>`
       : "";
 
   box.innerHTML = `
-    <div class="mini-item" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+    <div class="job-run-head">
       <div>
         <strong>Call ID:</strong> <span dir="ltr">${esc(t.call_id)}</span> |
-        <strong>Number:</strong> <span dir="ltr">${esc(t.number)}</span> |
-        <strong>Prompt:</strong> ${esc(t.prompt_version)} |
-        <strong>Source:</strong> ${esc(t.trigger_source)}
+        <strong>شماره:</strong> <span dir="ltr">${esc(t.number)}</span> |
+        <strong>نسخه پرامپت:</strong> ${esc(t.prompt_version)}
       </div>
       ${resumeBtn}
     </div>
-    <h4 class="mt">رونوشت کامل مکالمه و فایل‌های صوتی</h4>
+    <h4 class="mt">رونوشت کامل مکالمه و صوت‌های ضبط‌شده</h4>
     <div class="trace-turn-list">${turnsHtml || "<div class='muted'>مکالمه‌ای انجام نشده (Pre-call blocked)</div>"}</div>
-    <h4>Intent استخراج‌شده از کل مکالمه</h4>
+    <h4>۱. ساختار استخراج‌شده (Intent Extraction)</h4>
     <pre class="code-box">${esc(JSON.stringify(t.intent, null, 2))}</pre>
-    <h4>نتیجه دروازه ایمنی (Safety Gate)</h4>
+    <h4>۲. تصمیم دروازه ایمنی (Safety Gate Decision)</h4>
     <pre class="code-box">${esc(JSON.stringify(t.gate, null, 2))}</pre>
-    <h4>SQL و وضعیت پایگاه‌داده</h4>
+    <h4>۳. کوئری SQL و راستی‌آزمایی دیتابیس (Verify)</h4>
     <pre class="code-box">${esc(
       t.db_row_written
         ? `${t.sql_statement}\n\nVERIFIED_READBACK:\n${JSON.stringify(t.verified_readback, null, 2)}`
@@ -319,10 +399,24 @@ function inspectTraceObj(t) {
   `;
 
   const fbBox = document.getElementById("feedback-box");
-  fbBox.style.display = "block";
-  document.getElementById("fb-call-id").value = t.call_id;
-  document.getElementById("fb-prompt-version").value = t.prompt_version;
-  renderFeedbackList(t.call_id);
+  const fbNote = document.getElementById("fb-db-status-note");
+  if (t.status === "blocked") {
+    fbBox.style.display = "none";
+  } else {
+    fbBox.style.display = "block";
+    if (t.db_row_written) {
+      fbNote.className = "feedback-status-note written";
+      fbNote.textContent = "وضعیت دیتابیس: برای این تماس یک ردیف در car_preferences ثبت شده است. اصلاحیه شما فقط در جدول بازخورد ثبت می‌شود.";
+    } else {
+      fbNote.className = "feedback-status-note not-written";
+      fbNote.textContent = "وضعیت دیتابیس: برای این تماس ردیفی در car_preferences ثبت نشده است. اگر مدل اشتباه کرده، می‌توانید اصلاحیه را در دیتاست بازخورد ثبت کنید (جدول اصلی تغییر نمی‌کند).";
+    }
+    document.getElementById("fb-call-id").value = t.call_id;
+    document.getElementById("fb-prompt-version").value = t.prompt_version;
+    populateFeedbackFields(t);
+    updateFeedbackOriginalValue();
+    renderFeedbackList(t.call_id);
+  }
 }
 
 window.inspectTrace = function (callId) {
@@ -340,12 +434,18 @@ window.resumeActiveCall = function (callId) {
 function renderFeedbackList(callId) {
   const el = document.getElementById("feedback-list");
   const items = (dashboardState.feedback_corrections || []).filter((f) => f.call_id === callId);
+  if (!items.length) {
+    el.innerHTML = `<div class="small muted">هنوز اصلاحیه‌ای برای این تماس ثبت نشده است.</div>`;
+    return;
+  }
   el.innerHTML = items
     .map(
       (f) => `
       <div class="mini-item">
-        <strong>${esc(f.field_name)}</strong>: "${esc(f.original_value)}" → <strong>"${esc(f.corrected_value)}"</strong>
-        <span class="muted">(${esc(f.notes)})</span>
+        <strong>فیلد <code dir="ltr">${esc(f.field_name)}</code></strong> |
+        قبلی: <span class="muted">${esc(f.original_value || "(خالی)")}</span> |
+        اصلاح‌شده: <strong style="color:#6ee7b7;">${esc(f.corrected_value)}</strong>
+        <span class="muted small">(${esc(f.notes || "بدون توضیح")})</span>
       </div>`
     )
     .join("");
@@ -355,7 +455,7 @@ function renderEvalRuns() {
   const runs = dashboardState.eval_runs || [];
   const tbody = document.getElementById("evals-tbody");
   if (!runs.length) {
-    tbody.innerHTML = `<tr><td colspan="5" class="muted">هنوز تست ارزیابی اجرا نشده است. روی دکمه اجرا کلیک کنید.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" class="muted">هنوز ارزیابی خودکار اجرا نشده است. روی دکمه «اجرای تست‌های ۴گانه» کلیک کنید.</td></tr>`;
     return;
   }
   const latestGroup = selectedEvalGroupId || runs[0].run_group_id;
@@ -366,16 +466,16 @@ function renderEvalRuns() {
   const passedCount = groupRows.filter((r) => r.passed).length;
   const banner = document.getElementById("eval-summary-banner");
   banner.style.display = "block";
-  banner.textContent = `گروه ارزیابی: ${latestGroup} | نسخه پرامپت: ${groupRows[0]?.prompt_version} | قبول: ${passedCount} از ${groupRows.length}`;
+  banner.textContent = `گروه ارزیابی: ${latestGroup} | نسخه: ${groupRows[0]?.prompt_version} | تعداد قبولی: ${passedCount} از ${groupRows.length}`;
 
   tbody.innerHTML = groupRows
     .map(
       (r) => `
       <tr class="clickable" onclick="inspectEvalTrace(${r.id})">
-        <td>${esc(r.trace_snapshot.case_title || r.case_id)}</td>
-        <td>${esc(r.case_kind)}</td>
+        <td><strong>${esc(r.trace_snapshot.case_title || r.case_id)}</strong></td>
+        <td><span class="badge badge-muted">${esc(r.case_kind)}</span></td>
         <td dir="ltr">${esc(r.trace_snapshot.number)}</td>
-        <td>${r.passed ? `<span class="badge badge-ok">PASS</span>` : `<span class="badge badge-bad">FAIL</span>`}</td>
+        <td>${r.passed ? `<span class="badge badge-ok">قبول</span>` : `<span class="badge badge-bad">رد</span>`}</td>
         <td class="small">${esc(r.failure_reason || r.trace_snapshot.gate?.action || "-")}</td>
       </tr>`
     )
@@ -501,7 +601,7 @@ document.getElementById("btn-record-mic").addEventListener("click", async () => 
   const btn = document.getElementById("btn-record-mic");
   if (mediaRecorder && mediaRecorder.state === "recording") {
     mediaRecorder.stop();
-    btn.textContent = "در حال پردازش STT و Gemini...";
+    btn.textContent = "در حال پردازش گفتار...";
     btn.disabled = true;
     return;
   }
@@ -527,11 +627,11 @@ document.getElementById("btn-record-mic").addEventListener("click", async () => 
       } catch (err) {
         alert(`خطای پردازش صوت: ${err.message}`);
       } finally {
-        btn.textContent = "ضبط صدا با میکروفون (شروع)";
+        btn.textContent = "🎙️ ضبط صدا با میکروفون (شروع)";
       }
     };
     mediaRecorder.start();
-    btn.textContent = "توقف ضبط و ارسال نوبت";
+    btn.textContent = "⏹️ توقف ضبط و ارسال نوبت";
   } catch (err) {
     alert(`دسترسی به میکروفون برقرار نشد: ${err.message}`);
   }
@@ -577,7 +677,7 @@ document.getElementById("btn-end-call").addEventListener("click", async () => {
 document.getElementById("btn-run-evals").addEventListener("click", async () => {
   const btn = document.getElementById("btn-run-evals");
   btn.disabled = true;
-  btn.textContent = "در حال اجرای صوتی ۴ کیس روی Gemini...";
+  btn.textContent = "⏳ در حال اجرای خودکار ۴ کیس ارزیابی...";
   try {
     const report = await api("/api/evals/run", {
       method: "POST",
@@ -593,7 +693,7 @@ document.getElementById("btn-run-evals").addEventListener("click", async () => {
     alert(`خطا در اجرای Eval: ${err.message}`);
   } finally {
     btn.disabled = false;
-    btn.textContent = "اجرای تست‌های ۴گانه روی نسخه انتخابی";
+    btn.textContent = "▶ اجرای تست‌های ۴گانه";
   }
 });
 
@@ -638,10 +738,13 @@ document.getElementById("prompt-save-form").addEventListener("submit", async (e)
   }
 });
 
+document.getElementById("fb-field").addEventListener("change", updateFeedbackOriginalValue);
+
 document.getElementById("feedback-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const callId = document.getElementById("fb-call-id").value;
-  await api("/api/feedback", {
+  try {
+    await api("/api/feedback", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -653,11 +756,27 @@ document.getElementById("feedback-form").addEventListener("submit", async (e) =>
       notes: document.getElementById("fb-notes").value,
     }),
   });
-  e.target.reset();
-  document.getElementById("fb-call-id").value = callId;
-  await refreshDashboard();
-  renderFeedbackList(callId);
+    document.getElementById("fb-corrected").value = "";
+    document.getElementById("fb-notes").value = "";
+    await refreshDashboard();
+    renderFeedbackList(callId);
+  } catch (err) {
+    alert(`خطا در ثبت بازخورد: ${err.message}`);
+  }
 });
+
+
+function setupPersianValidation() {
+  document.querySelectorAll("input[required], textarea[required], select[required]").forEach((el) => {
+    el.addEventListener("invalid", () => {
+      el.setCustomValidity("لطفاً این بخش را تکمیل کنید.");
+    });
+    el.addEventListener("input", () => {
+      el.setCustomValidity("");
+    });
+  });
+}
+setupPersianValidation();
 
 loadHealth();
 refreshDashboard();

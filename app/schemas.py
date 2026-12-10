@@ -92,6 +92,7 @@ class PromptSaveRequest(BaseModel):
 
 class FeedbackCorrectionCreate(BaseModel):
     call_id: str
+    prompt_version: str = ""
     field_name: str
     original_value: str
     corrected_value: str

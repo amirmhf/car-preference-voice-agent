@@ -455,7 +455,21 @@ def list_scheduler_runs(limit: int = 20) -> list[dict[str, Any]]:
         rows = conn.execute(
             "SELECT * FROM scheduler_runs ORDER BY id DESC LIMIT ?", (limit,)
         ).fetchall()
-        return [_deserialize_scheduler_run(r) for r in rows]
+        runs = [_deserialize_scheduler_run(r) for r in rows]
+        all_call_ids = [cid for r in runs for cid in r.get("call_ids", [])]
+        call_map: dict[str, dict[str, Any]] = {}
+        if all_call_ids:
+            placeholders = ",".join("?" for _ in all_call_ids)
+            t_rows = conn.execute(
+                f"SELECT call_id, number, status FROM call_traces WHERE call_id IN ({placeholders})",
+                all_call_ids,
+            ).fetchall()
+            call_map = {tr["call_id"]: dict(tr) for tr in t_rows}
+        for r in runs:
+            r["called_numbers"] = [
+                call_map[cid] for cid in r.get("call_ids", []) if cid in call_map
+            ]
+        return runs
 
 
 # ---------------- Eval Runs & Human Feedback Flywheel ----------------

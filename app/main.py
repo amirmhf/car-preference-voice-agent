@@ -234,11 +234,18 @@ def export_eval_markdown(run_group_id: str) -> str:
 
 @app.post("/api/feedback")
 def submit_feedback(req: FeedbackCorrectionCreate) -> dict[str, Any]:
+    trace = db.get_call_trace(req.call_id)
+    if not trace:
+        raise HTTPException(status_code=404, detail="Call trace not found")
+    if trace["status"] == "blocked":
+        raise HTTPException(status_code=400, detail="Blocked pre-call traces cannot be annotated.")
+    if not req.corrected_value.strip():
+        raise HTTPException(status_code=400, detail="Corrected value cannot be empty.")
     return db.add_feedback_correction(
         call_id=req.call_id,
-        prompt_version=req.prompt_version,
+        prompt_version=req.prompt_version or trace["prompt_version"],
         field_name=req.field_name,
         original_value=req.original_value,
-        corrected_value=req.corrected_value,
-        notes=req.notes,
+        corrected_value=req.corrected_value.strip(),
+        notes=req.notes.strip(),
     )
