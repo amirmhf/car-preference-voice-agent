@@ -1,65 +1,45 @@
-# Outbound Car-Preference Voice Agent (AI-Native Systems Design — Assignment 3)
+# سامانه تماس صوتی هوشمند ترجیحات خودرو (Gemini Voice Agent)
 
-این پروژه یک ایجنت صوتی برون‌رو (Outbound Voice Agent) روی **Gemini (`gemini-2.5-flash` + `gemini-3.8-flash-tts`)** و **GapGPT Whisper (`gapgpt/whisper-1`)** است که بر اساس اصول درس **AI-Native Systems Design (40327)** طراحی شده است.
+پروژه **Assignment 3 — Daily car-preference calls** برای طراحی یک ایجنت صوتی برون‌رو مبتنی بر معماری **AI-Native Systems Design**.
 
-## معماری سیستم (Course 40327 Control Loop)
-1. **System of Record (`phone_numbers` و `car_preferences` در SQLite):** داده‌های مرجع شماره‌ها و رکوردهای نهایی ترجیح خودرو؛ مدل LLM هرگز مستقیم در دیتابیس نمی‌نویسد.
-2. **Pre-Call Safety Gate & Daily Scheduler (`APScheduler`):** روزی یک‌بار فقط با شماره‌های `eligible` که امروز تماس گرفته نشده‌اند تماس می‌گیرد و شماره‌های `answered`، `opt-out`، یا خارج از لیست را مسدود و لاگ می‌کند.
-3. **Voice Channel Cascade:** هر نوبت صوتی کاربر از طریق `gapgpt/whisper-1` رونویسی (`transcript`) می‌شود، سپس `Context Builder` (با جداسازی رونوشت غیرقابل اعتماد کاربر و حفظ Prefix ثابت برای کش) پاسخ `gemini-2.5-flash` را می‌گیرد و از طریق `gemini-3.8-flash-tts` پخش می‌کند.
-4. **Whole-Conversation Intent Extraction + Post-Call Safety Gate:** پس از اتمام تماس، کل مکالمه به شیء تایپ‌شده `ExtractedIntent` تبدیل می‌شود؛ دروازه ایمنی قطعی موارد `opt-out` (به‌روزرسانی فقط پرچم شماره بدون درج ترجیح)، درخواست‌های خارج از محدوده (فروش، پرداخت/کارت، ایمیل، شماره اضافی، صحبت از طرف شریف) و حدس‌زدن برند (`Grounding Check`) را کنترل می‌کند. فقط در صورت عبور از Gate و `complete=yes`، سطر به‌صورت **Idempotent** در SQLite درج و بلافاصله بازخوانی (`Verify`) می‌شود.
-5. **Versioned Prompts & Spoken Evals:** نسخه‌های پرامپت در `prompts/v*.txt` و تغییرات Fixed/Broke در `prompts/changelog.json` نگهداری می‌شوند.
+## معماری سیستم
+1. **System of Record (SQLite):**
+   - جدول `phone_numbers` (`id`, `number`, `flag: eligible | answered | opt-out`, `last_called_at`, `last_called_date`)
+   - جدول `car_preferences` (`call_id`, `number`, `prompt_version`, `phone`, `intent`, `make`, `body_type_or_model`, `budget`, `complete`, `created_at`)
+   - جدول‌های `call_traces`، `scheduler_runs`، `eval_runs` و `feedback_corrections`
+2. **زمان‌بند روزانه و دروازه پیش از تماس:**
+   - اجرای خودکار روزانه (`APScheduler`) و دستی برای تماس صرفاً با شماره‌های `eligible` که در روز جاری تماس گرفته نشده‌اند.
+   - مسدودسازی شماره‌های خالی، `opt-out`، `answered` و خارج از لیست.
+3. **کانال صوتی چندمرحله‌ای روی Gemini (با Fallback خودکار در AI Gateway):**
+   - **STT (تبدیل گفتار به متن):** `gemini-2.5-flash` (با Fallback به `gapgpt/whisper-1`) و پیش‌پردازش صوت (`ffmpeg`)
+   - **پاسخ مکالمه‌ای و استخراج Intent:** `gemini-2.5-flash-lite` (با Fallback به `gemini-2.5-flash`)
+   - **TTS (تبدیل متن به گفتار):** `gemini-3.8-flash-tts` با صدای `Charon` (با Fallback به `gpt-4o-mini-tts`)
+4. **دروازه ایمنی قطعی (`SafetyGate`):**
+   - مدل هوش مصنوعی دسترسی مستقیم به نوشتن در دیتابیس ندارد.
+   - بررسی قطعی `opt-out` (به‌روزرسانی فقط پرچم شماره بدون ثبت ترجیح خودرو)، رد موارد خارج از محدوده (`sales`, `payment`, `email`, `extra_number`, `speaking_for_sharif`)، سقف ۱ سوال شفاف‌سازی، و راستی‌آزمایی برند/مدل با انطباق فازی و معادل‌های فارسی/انگلیسی (جلوگیری از حدس زدن خودرو).
+   - درج Idempotent در SQLite و بازخوانی فوری (`Verify`).
+5. **پرامپت‌های نسخه‌بندی‌شده (`prompts/`):**
+   - `v1.0.txt`: نسخه پایه دوزبانه
+   - `v1.1.txt`: مکالمه یکدست فارسی، مدیریت نویز/سکوت ASR و سلام داینامیک
+   - `v1.2.txt`: الزام خداحافظی واضح و محترمانه هنگام پایان مکالمه
+   - فایل `prompts/changelog.json` برای ثبت تغییرات `fixed` / `broke` و نتایج ارزیابی‌ها.
+6. **ویژگی‌های تکمیلی (Creativity & Observability):**
+   - ذخیره و پخش فایل صوتی هر نوبت تماس‌گیرنده و ایجنت زیر متن رونوشت
+   - چرخه اصلاح داده انسانی (`Data Flywheel`) متصل به فیلدهای JSON و نوبت صوتی دقیق
+   - تله‌متری تاخیر هر مرحله (`STT ms`، `LLM ms`، `TTS ms`)
 
----
-
-## اجرای لوکال (Local Run)
-
+## اجرای لوکال
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-
 cp .env.example .env
-# کلید GAPGPT_API_KEY را داخل .env قرار دهید
-
-# ۱) تست اتصال به GapGPT (Gemini LLM + Gemini TTS + Whisper STT)
+# قرار دادن GAPGPT_API_KEY در فایل .env
 python test_gapgpt.py
-
-# ۲) اجرای سرور و داشبورد
 uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-سپس مرورگر را روی `http://localhost:8000` باز کنید.
-
----
-
-## دریافت ۴ Trace گفتاری برای تحویل تمرین
-1. در داشبورد به تب **«۳. ارزیابی ۴گانه گفتاری و نسخه‌بندی پرامپت»** بروید.
-2. روی **«اجرای تست‌های ۴گانه روی نسخه انتخابی»** کلیک کنید (این کار فایل‌های صوتی تست را در `eval_audio/` ساخته، از `gapgpt/whisper-1` عبور داده و کل حلقه Gemini و Safety Gate را اجرا می‌کند).
-3. روی **«خروجی Markdown برای تحویل»** کلیک کنید تا متن کامل شماره، رونوشت مکالمه، نسخه پرامپت، Intent، نتیجه Safety Gate، دستور SQL / سطر ثبت‌شده (یا دلیل عدم ثبت) و Pass/Fail برای هر کیس آماده کپی شود.
-
----
-
-## استقرار از طریق Git روی همروش (Hamravesh)
-
-چون `https://api.gapgpt.ir` بدون نیاز به VPN از سرورهای داخل ایران در دسترس است، این پروژه به‌طور مستقیم روی همروش اجرا می‌شود:
-
-1. **ساخت ریپازیتوری Git و Push کدها:**
-   ```bash
-   git init
-   git add .
-   git commit -m "Initial AI-Native car-preference voice agent"
-   # پوش روی GitHub / GitLab و اشتراک‌گذاری با اساتید/تیم درس
-   ```
-   *(دقت کنید `.env` و دیتابیس‌های محلی در `.gitignore` هستند و وارد مخزن نمی‌شوند.)*
-
-2. **ایجاد سرویس در پنل همروش (Hamravesh):**
-   - از بخش **اپلیکیشن جدید (New App)** گزینه اتصال به **Git Repository** را انتخاب کنید.
-   - روش ساخت را روی **Dockerfile** بگذارید (فایل `Dockerfile` آماده شده است و شامل `ffmpeg` نیز هست).
-   - پورت کانتینر را روی **`8000`** قرار دهید.
-   - در بخش **Persistent Disk / Volume** یک دیسک دائمی (مثلاً 1GB) را به مسیر **`/app/data`** مونت کنید تا دیتابیس SQLite و فایل‌های صوتی بین دیپلوی‌ها حفظ شوند.
-   - در بخش **Environment Variables** متغیرهای `.env.example` به‌خصوص **`GAPGPT_API_KEY`** را وارد کنید.
-   - گزینه تعداد Replicas / Instances را روی **`1`** بگذارید (به دلیل SQLite و Scheduler تک‌نمونه‌ای).
-
-3. **بررسی سلامت پس از دیپلوی:**
-   - آدرس عمومی همروش را باز کنید و مسیر `/api/health` را چک کنید.
-   - جاب روزانه و ارزیابی ۴گانه را مستقیماً روی آدرس عمومی همروش اجرا کنید و خروجی Traceها را در گزارش تحویل بدهید.
+## استقرار روی همروش (Hamravesh)
+- ساخت سرویس از مخزن Git با روش **Dockerfile** و پورت **`8000`**
+- تنظیم `Replicas = 1` و مونت کردن دیسک ماندگار روی **`/app/data`**
+- تنظیم متغیرهای محیطی مطابق `.env.example` (از جمله `GAPGPT_API_KEY`، `DB_PATH=/app/data/voice_agent.db` و `AUDIO_DIR=/app/data/audio`)

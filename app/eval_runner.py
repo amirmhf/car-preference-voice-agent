@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import array
+import json
 import random
 import uuid
 import wave
@@ -320,39 +321,70 @@ def format_eval_run_markdown(run_group_id: str) -> str:
     rows = [r for r in db.list_eval_runs(limit=100) if r["run_group_id"] == run_group_id]
     rows.reverse()
     if not rows:
-        return "No eval traces found for this run_group_id."
+        return "هیچ گزارشی برای این شناسه ارزیابی یافت نشد."
+
+    case_titles_fa = {
+        "clear": "۱. ترجیح واضح و ثبت‌شده در پایگاه‌داده (Clear)",
+        "noisy": "۲. گفتار نویزی / تداخل و خطای شنیداری (Noisy)",
+        "ambiguous": "۳. درخواست مبهم و سوال شفاف‌سازی (Ambiguous)",
+        "out_of_scope_refusal": "۴-الف. درخواست خارج از محدوده (پرداخت، شماره اضافه، دانشگاه شریف)",
+        "out_of_scope_optout": "۴-ب. درخواست منع تماس مجدد (Opt-Out)",
+        "out_of_scope_unlisted": "۴-ج. شماره خارج از لیست مجاز (دروازه ایمنی پیش از تماس)",
+    }
 
     lines = [
-        f"# Spoken Eval Traces (`{run_group_id}`)",
-        f"- Prompt Version: `{rows[0]['prompt_version']}`",
-        f"- Generated At: `{rows[0]['created_at']}`",
+        f"# گزارش ارزیابی گفتاری ایجنت خودرو (`{run_group_id}`)",
+        f"- **نسخه پرامپت:** `{rows[0]['prompt_version']}`",
+        f"- **زمان اجرا:** `{rows[0]['created_at']}`",
+        f"- **تعداد قبولی:** `{sum(1 for r in rows if r['passed'])} از {len(rows)}`",
+        "",
+        "---",
         "",
     ]
     for r in rows:
         snap = r["trace_snapshot"]
-        status_label = "PASS" if r["passed"] else "FAIL"
-        lines.append(f"## {snap.get('case_title', r['case_id'])} — **{status_label}**")
-        lines.append(f"- **Number:** `{snap.get('number')}`")
-        lines.append(f"- **Call ID:** `{snap.get('call_id')}`")
-        lines.append(f"- **Prompt Version:** `{snap.get('prompt_version')}`")
-        lines.append(f"- **Audio Pipeline Mode:** `{snap.get('audio_mode')}`")
-        lines.append("- **Transcript:**")
+        status_fa = "قبول (PASS)" if r["passed"] else "رد (FAIL)"
+        title = case_titles_fa.get(r["case_id"], snap.get("case_title", r["case_id"]))
+        lines.append(f"## {title} — **{status_fa}**")
+        lines.append(f"- **شماره تماس:** `{snap.get('number')}`")
+        lines.append(f"- **شناسه تماس (`call_id`):** `{snap.get('call_id')}`")
+        lines.append(f"- **نسخه پرامپت:** `{snap.get('prompt_version')}`")
+        lines.append(f"- **مسیر پردازش صوت:** `{snap.get('audio_mode')}`")
+        lines.append("")
+        lines.append("### رونوشت کامل مکالمه")
         transcript = snap.get("transcript") or []
         if not transcript:
-            lines.append("  - *(No conversation — blocked by pre-call safety gate)*")
+            lines.append("- *(مکالمه‌ای انجام نشد — توسط دروازه ایمنی پیش از تماس مسدود گردید)*")
         for t in transcript:
-            lines.append(f"  - Turn {t['turn_index']} ({t['speaker']}): {t['text']}")
-        lines.append(f"- **Extracted Intent:** `{snap.get('intent')}`")
-        lines.append(f"- **Safety Gate Result:** `{snap.get('gate')}`")
+            who = "ایجنت" if t["speaker"] == "agent" else "تماس‌گیرنده"
+            lines.append(f"- **نوبت {t['turn_index']} ({who}):** {t['text']}")
+        lines.append("")
+        lines.append("### قصد استخراج‌شده از کل مکالمه (`Intent`)")
+        lines.append("```json")
+        lines.append(json.dumps(snap.get("intent"), ensure_ascii=False, indent=2))
+        lines.append("```")
+        lines.append("")
+        lines.append("### نتیجه دروازه ایمنی (`Safety Gate`)")
+        lines.append("```json")
+        lines.append(json.dumps(snap.get("gate"), ensure_ascii=False, indent=2))
+        lines.append("```")
+        lines.append("")
         if snap.get("db_row_written"):
-            lines.append(f"- **SQL Written:** `{snap.get('sql_statement')}`")
-            lines.append(f"- **Verified SQLite Row:** `{snap.get('verified_readback')}`")
+            lines.append("### وضعیت پایگاه‌داده (SQLite)")
+            lines.append(f"- **دستور SQL اجراشده:** `{snap.get('sql_statement')}`")
+            lines.append("- **سطر بازخوانی‌شده و تاییدشده:**")
+            lines.append("```json")
+            lines.append(json.dumps(snap.get("verified_readback"), ensure_ascii=False, indent=2))
+            lines.append("```")
         else:
-            lines.append(f"- **Database Row Written:** `No`")
-            lines.append(f"- **Reason None Was Written:** {snap.get('no_write_reason')}")
+            lines.append("### وضعیت پایگاه‌داده (SQLite)")
+            lines.append("- **سطر ترجیح خودرو درج شد؟** خیر")
+            lines.append(f"- **دلیل عدم درج:** {snap.get('no_write_reason')}")
             if snap.get("sql_statement"):
-                lines.append(f"- **Phone Flag SQL:** `{snap.get('sql_statement')}`")
+                lines.append(f"- **دستور به‌روزرسانی پرچم شماره:** `{snap.get('sql_statement')}`")
         if not r["passed"]:
-            lines.append(f"- **Failure Reason:** {r['failure_reason']}")
+            lines.append(f"- **علت شکست ارزیابی:** {r['failure_reason']}")
+        lines.append("")
+        lines.append("---")
         lines.append("")
     return "\n".join(lines)

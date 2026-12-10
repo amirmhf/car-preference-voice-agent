@@ -14,7 +14,7 @@ def build_turn_context(
     clarifications_asked: int,
 ) -> tuple[str, str]:
     """
-    ساخت Context برای یک نوبت مکالمه (جلسه ۶ و ۱۰):
+    ساخت Context برای یک نوبت مکالمه:
     - بخش ثابت (System Instruction) از فایل نسخه پرامپت خوانده می‌شود و بدون Timestamp متغیر است (Cache-friendly).
     - بخش متغیر در انتها و با مرز روشن بین وضعیت سیستم و رونوشت غیرقابل اعتماد کاربر قرار می‌گیرد.
     """

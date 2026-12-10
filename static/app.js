@@ -283,7 +283,7 @@ function renderTraces() {
   tbody.innerHTML = (dashboardState.call_traces || [])
     .map((t) => {
       const isSelected = activeInspectId === t.call_id;
-      const badge = isSelected ? `<span class="badge badge-ok" style="margin-right:6px;">در حال نمایش</span>` : "";
+      const badge = `<span class="badge badge-ok" style="margin-right:6px;${isSelected ? "" : "visibility:hidden;"}">در حال نمایش</span>`;
       return `
       <tr class="clickable ${isSelected ? "selected-row" : ""}" onclick="inspectTrace('${esc(t.call_id)}')">
         <td><span dir="ltr" style="unicode-bidi:isolate;">${esc(t.call_id)}</span> ${badge}</td>
